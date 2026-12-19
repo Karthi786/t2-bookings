@@ -1,0 +1,144 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  /* Primary 50-950 scale anchored on #e51a35 */
+  --color-primary-50: #fef2f3;
+  --color-primary-100: #fde3e6;
+  --color-primary-200: #fccad1;
+  --color-primary-300: #f9a3af;
+  --color-primary-400: #f36e82;
+  --color-primary-500: #e51a35;
+  --color-primary-600: #d1142d;
+  --color-primary-700: #b00e24;
+  --color-primary-800: #911022;
+  --color-primary-900: #7a1322;
+  --color-primary-950: #44050e;
+
+  /* Secondary / Accent 50-950 scale anchored on #dc354b */
+  --color-secondary-50: #fdf2f4;
+  --color-secondary-100: #fce7ea;
+  --color-secondary-200: #f8d0d6;
+  --color-secondary-300: #f2aab5;
+  --color-secondary-400: #e97789;
+  --color-secondary-500: #dc354b;
+  --color-secondary-600: #c5253c;
+  --color-secondary-700: #a51c31;
+  --color-secondary-800: #8a1b2e;
+  --color-secondary-900: #751b2b;
+  --color-secondary-950: #410a13;
+
+  /* Neutral 50-950 scale (#f7f7f7 through #212121) */
+  --color-neutral-50: #f7f7f7;
+  --color-neutral-100: #eff1f4;
+  --color-neutral-200: #e2e5ea;
+  --color-neutral-300: #cfd4dc;
+  --color-neutral-400: #9aa2b1;
+  --color-neutral-500: #6b7280;
+  --color-neutral-600: #525866;
+  --color-neutral-700: #3d4350;
+  --color-neutral-800: #2a303b;
+  --color-neutral-900: #212121;
+  --color-neutral-950: #161b24;
+
+  /* Semantic tokens */
+  --color-success-50: #eefaf2;
+  --color-success-500: #22c55e;
+  --color-success-600: #16a34a;
+  --color-success-700: #157347;
+
+  --color-warning-50: #fef7e6;
+  --color-warning-500: #f59e0b;
+  --color-warning-600: #d97706;
+  --color-warning-700: #9a5804;
+
+  --color-error-50: #fef1f2;
+  --color-error-500: #ef4444;
+  --color-error-600: #dc2626;
+  --color-error-700: #b42318;
+}
+
+@layer base {
+  html,
+  body {
+    background-color: #f3f4f6;
+    color: var(--color-neutral-900);
+    font-family: var(--font-roboto), Roboto, system-ui, sans-serif;
+    font-size: 16px;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-primary-500);
+    outline-offset: 2px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+@layer components {
+  /* Crisp flat CRM panel — hairline border, no decorative shadow */
+  .t2-card {
+    @apply bg-white border border-neutral-200 rounded-lg;
+  }
+
+  /* Compact authoritative CRM controls (6px radius, 34px-36px height) */
+  .t2-btn-primary {
+    @apply inline-flex items-center justify-center gap-1.5 rounded-md bg-primary-500 px-3.5 py-2 text-base font-medium leading-none text-white transition-colors hover:bg-primary-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-400 focus-visible:ring-offset-1 disabled:cursor-not-allowed disabled:opacity-55 whitespace-nowrap;
+  }
+
+  .t2-btn-secondary {
+    @apply inline-flex items-center justify-center gap-1.5 rounded-md border border-neutral-300 bg-white px-3.5 py-2 text-base font-medium leading-none text-neutral-800 transition-colors hover:bg-neutral-50 hover:border-neutral-400 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-200 disabled:cursor-not-allowed disabled:opacity-55 whitespace-nowrap;
+  }
+
+  .t2-btn-ghost {
+    @apply inline-flex items-center justify-center gap-1.5 rounded-md px-2.5 py-1.5 text-base font-medium leading-none text-neutral-600 transition-colors hover:bg-neutral-100 hover:text-neutral-900 disabled:opacity-50 whitespace-nowrap;
+  }
+
+  .t2-btn-danger {
+    @apply inline-flex items-center justify-center gap-1.5 rounded-md bg-error-600 px-3.5 py-2 text-base font-medium leading-none text-white transition-colors hover:bg-error-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-error-500 disabled:opacity-55 whitespace-nowrap;
+  }
+
+  .t2-input {
+    @apply w-full rounded-md border border-neutral-300 bg-white px-3 py-1.5 text-base leading-6 text-neutral-900 placeholder:text-neutral-400 transition-colors focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-100 disabled:bg-neutral-100 disabled:text-neutral-500;
+  }
+
+  .t2-label {
+    @apply mb-1 block text-sm font-medium text-neutral-700;
+  }
+
+  /* Dense Zoho-style data table */
+  .t2-table-th {
+    @apply whitespace-nowrap px-3.5 py-2.5 text-left text-sm font-medium text-neutral-500 bg-[#f8f9fb] border-b border-neutral-200;
+  }
+
+  .t2-table-td {
+    @apply px-3.5 py-2.5 text-base text-neutral-800 border-b border-neutral-100 align-middle;
+  }
+
+  /* CRM section heading inside record/form panels */
+  .t2-section-title {
+    @apply text-xl font-bold text-neutral-900 tracking-tight;
+  }
+
+  .t2-page-title {
+    @apply text-3xl font-bold text-neutral-900 tracking-tight;
+  }
+
+  .t2-field-label {
+    @apply text-sm text-neutral-500;
+  }
+
+  .t2-field-value {
+    @apply text-base font-medium text-neutral-900;
+  }
+}
