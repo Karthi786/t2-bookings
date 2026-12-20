@@ -53,6 +53,8 @@ export default function PackageDetailPage() {
   const [catUnit, setCatUnit] = useState<PricingUnit>('per_person');
   const [catPrice, setCatPrice] = useState('');
   const [catGst, setCatGst] = useState('5');
+  const [catDeleteTarget, setCatDeleteTarget] = useState<PackageCategory | null>(null);
+  const [deletingCat, setDeletingCat] = useState(false);
 
   // Add Departure Modal
   const [depModalOpen, setDepModalOpen] = useState(false);
@@ -169,12 +171,19 @@ export default function PackageDetailPage() {
 
   const handleDeleteCategory = async (cat: PackageCategory) => {
     if (!pkg) return;
+    setDeletingCat(true);
     try {
-      await apiRequest(`/api/packages/${pkg.id}/categories/${cat.id}`, { method: 'DELETE' });
-      showToast('success', 'Unused category removed.');
+      const res = await apiRequest<{ message?: string }>(
+        `/api/packages/${pkg.id}/categories/${cat.id}`,
+        { method: 'DELETE' }
+      );
+      showToast('success', res.message ?? 'Category removed.');
+      setCatDeleteTarget(null);
       await loadPackage();
     } catch (err) {
-      showToast('error', err instanceof ApiError ? err.message : 'Cannot delete category.');
+      showToast('error', err instanceof ApiError ? err.message : 'Cannot remove category.');
+    } finally {
+      setDeletingCat(false);
     }
   };
 
@@ -316,19 +325,13 @@ export default function PackageDetailPage() {
                           <StatusBadge status={c.isActive ? 'active' : 'inactive'} />
                         </td>
                         <td className="t2-table-td text-right">
-                          {canManageDestructive && !c.isReferenced ? (
-                            <button
-                              type="button"
-                              onClick={() => void handleDeleteCategory(c)}
-                              className="text-error-600 hover:underline text-sm inline-flex items-center gap-1"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" /> Remove
-                            </button>
-                          ) : (
-                            <span className="text-xs text-neutral-400">
-                              {c.isReferenced ? 'In use (protected)' : '—'}
-                            </span>
-                          )}
+                          <button
+                            type="button"
+                            onClick={() => setCatDeleteTarget(c)}
+                            className="text-error-600 hover:underline text-sm inline-flex items-center gap-1"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" /> Remove
+                          </button>
                         </td>
                       </tr>
                     ))}
@@ -694,6 +697,40 @@ export default function PackageDetailPage() {
                 </button>
               </div>
             </div>
+          </Modal>
+
+          <Modal
+            open={Boolean(catDeleteTarget)}
+            onClose={() => !deletingCat && setCatDeleteTarget(null)}
+            title="Confirm delete"
+          >
+            {catDeleteTarget ? (
+              <div className="space-y-4">
+                <p className="text-sm text-neutral-700">
+                  Are you sure you want to remove the category{' '}
+                  <span className="font-semibold text-neutral-900">{catDeleteTarget.name}</span>?
+                </p>
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    disabled={deletingCat}
+                    onClick={() => setCatDeleteTarget(null)}
+                    className="t2-btn-secondary"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={deletingCat}
+                    onClick={() => void handleDeleteCategory(catDeleteTarget)}
+                    className="t2-btn-danger"
+                  >
+                    {deletingCat ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+                    Confirm delete
+                  </button>
+                </div>
+              </div>
+            ) : null}
           </Modal>
         </div>
       )}

@@ -693,3 +693,71 @@ customersRouter.patch(
     res.json({ customer: updated });
   })
 );
+
+customersRouter.delete(
+  '/:id',
+  asyncHandler(async (req, res) => {
+    const customerId = parseUuidParam(req.params.id, 'customerId');
+    const supabase = getSupabaseAdmin();
+
+    const { data: existing, error: fetchErr } = await supabase
+      .from('customers')
+      .select('id, customer_code, full_name, primary_mobile')
+      .eq('id', customerId)
+      .single();
+
+    if (fetchErr || !existing) {
+      throw new AppError(404, 'CUSTOMER_NOT_FOUND', 'Customer not found.');
+    }
+
+    const { data: customerBookings, error: bookingsFetchErr } = await supabase
+      .from('bookings')
+      .select('id')
+      .eq('customer_id', customerId);
+
+    if (bookingsFetchErr) throw bookingsFetchErr;
+
+    const bookingIds = (customerBookings ?? []).map((b: { id: string }) => b.id);
+
+    if (bookingIds.length > 0) {
+      const childTables = [
+        'receipts',
+        'communication_logs',
+        'gst_transactions',
+        'gst_records',
+        'payments',
+      ] as const;
+
+      for (const table of childTables) {
+        const { error: childErr } = await supabase
+          .from(table)
+          .delete()
+          .in('booking_id', bookingIds);
+        if (childErr) throw childErr;
+      }
+
+      const { error: bookingsDelErr } = await supabase
+        .from('bookings')
+        .delete()
+        .eq('customer_id', customerId);
+      if (bookingsDelErr) throw bookingsDelErr;
+    }
+
+    const { error: customerDelErr } = await supabase
+      .from('customers')
+      .delete()
+      .eq('id', customerId);
+
+    if (customerDelErr) throw customerDelErr;
+
+    await writeAuditLog({
+      actor: req.authUser!,
+      action: 'CUSTOMER_DELETED',
+      entityType: 'customer',
+      entityId: customerId,
+      oldValues: existing,
+    });
+
+    res.json({ message: 'Customer deleted permanently.' });
+  })
+);

@@ -2,8 +2,8 @@
 
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { useParams } from 'next/navigation';
-import { ArrowLeft, Plus, Edit3, Loader2 } from 'lucide-react';
+import { useParams, useRouter } from 'next/navigation';
+import { ArrowLeft, Plus, Edit3, Loader2, Trash2 } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { Modal, Spinner, StatusBadge } from '@/components/ui';
 import { useToast } from '@/components/ToastProvider';
@@ -47,12 +47,15 @@ interface CustomerDetail {
 
 export default function CustomerDetailPage() {
   const params = useParams<{ id: string }>();
+  const router = useRouter();
   const { showToast } = useToast();
   const [customer, setCustomer] = useState<CustomerDetail | null>(null);
   const [loading, setLoading] = useState(true);
 
   const [editOpen, setEditOpen] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [form, setForm] = useState({
     fullName: '',
     primaryMobile: '',
@@ -142,6 +145,10 @@ export default function CustomerDetailPage() {
               <button type="button" onClick={openEdit} className="t2-btn-secondary">
                 <Edit3 className="h-4 w-4" />
                 Edit Customer
+              </button>
+              <button type="button" onClick={() => setDeleteOpen(true)} className="t2-btn-danger">
+                <Trash2 className="h-4 w-4" />
+                Delete
               </button>
               <Link
                 href={`/customers/new?customerId=${customer.id}`}
@@ -332,6 +339,58 @@ export default function CustomerDetailPage() {
                 </button>
               </div>
             </form>
+          </Modal>
+
+          <Modal
+            open={deleteOpen}
+            onClose={() => !deleting && setDeleteOpen(false)}
+            title="Confirm delete"
+          >
+            <div className="space-y-4">
+              <p className="text-sm text-neutral-700">
+                Are you sure you want to permanently delete{' '}
+                <span className="font-semibold text-neutral-900">
+                  {customer.fullName || customer.customerCode}
+                </span>{' '}
+                ({customer.customerCode})? Their bookings and payment records will be removed, and{' '}
+                {customer.customerCode} will never be reassigned to another customer.
+              </p>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={deleting}
+                  onClick={() => setDeleteOpen(false)}
+                  className="t2-btn-secondary"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={deleting}
+                  onClick={async () => {
+                    setDeleting(true);
+                    try {
+                      const res = await apiRequest<{ message?: string }>(
+                        `/api/customers/${customer.id}`,
+                        { method: 'DELETE' }
+                      );
+                      showToast('success', res.message ?? 'Customer deleted.');
+                      router.push('/customers');
+                    } catch (err) {
+                      showToast(
+                        'error',
+                        err instanceof ApiError ? err.message : 'Unable to delete customer.'
+                      );
+                      setDeleting(false);
+                    }
+                  }}
+                  className="t2-btn-danger"
+                >
+                  {deleting ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+                  Confirm
+                </button>
+              </div>
+            </div>
           </Modal>
         </div>
       )}

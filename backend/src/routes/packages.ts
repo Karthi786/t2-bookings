@@ -132,15 +132,17 @@ packagesRouter.get(
         bookingCount: bookedByPkg.get(p.id as string) ?? 0,
         createdAt: p.created_at,
         updatedAt: p.updated_at,
-        categories: cats.map((c) => ({
-          id: c.id,
-          name: c.name,
-          pricingUnit: c.pricing_unit,
-          price: Number(c.price),
-          description: c.description,
-          isActive: c.is_active,
-          createdAt: c.created_at,
-        })),
+        categories: cats
+          .filter((c) => c.is_active !== false)
+          .map((c) => ({
+            id: c.id,
+            name: c.name,
+            pricingUnit: c.pricing_unit,
+            price: Number(c.price),
+            description: c.description,
+            isActive: c.is_active,
+            createdAt: c.created_at,
+          })),
         departures: deps
           .slice()
           .sort((a, b) => String(a.start_date).localeCompare(String(b.start_date)))
@@ -272,15 +274,17 @@ packagesRouter.get(
         status: p.status,
         createdAt: p.created_at,
         updatedAt: p.updated_at,
-        categories: cats.map((c) => ({
-          id: c.id,
-          name: c.name,
-          pricingUnit: c.pricing_unit,
-          price: Number(c.price),
-          description: c.description,
-          isActive: c.is_active,
-          isReferenced: catUsage.has(c.id),
-        })),
+        categories: cats
+          .filter((c) => c.is_active !== false)
+          .map((c) => ({
+            id: c.id,
+            name: c.name,
+            pricingUnit: c.pricing_unit,
+            price: Number(c.price),
+            description: c.description,
+            isActive: c.is_active,
+            isReferenced: catUsage.has(c.id),
+          })),
         departures: deps
           .slice()
           .sort((a, b) => String(a.start_date).localeCompare(String(b.start_date)))
@@ -581,7 +585,6 @@ packagesRouter.patch(
 
 packagesRouter.delete(
   '/:id/categories/:categoryId',
-  requireRole('owner', 'manager'),
   asyncHandler(async (req, res) => {
     const packageId = parseUuidParam(req.params.id, 'package ID');
     const categoryId = parseUuidParam(req.params.categoryId, 'category ID');
@@ -593,11 +596,25 @@ packagesRouter.delete(
       .eq('category_id', categoryId);
 
     if ((count ?? 0) > 0) {
-      throw new AppError(
-        409,
-        'CATEGORY_IN_USE',
-        'This category is referenced by existing bookings and cannot be deleted. Deactivate it instead.'
-      );
+      // Soft-remove so existing bookings and historical snapshots stay intact
+      const { error: softErr } = await supabase
+        .from('package_categories')
+        .update({ is_active: false })
+        .eq('id', categoryId)
+        .eq('package_id', packageId);
+
+      if (softErr) throw softErr;
+
+      await writeAuditLog({
+        actor: req.authUser!,
+        action: 'PACKAGE_CATEGORY_DEACTIVATED',
+        entityType: 'package_category',
+        entityId: categoryId,
+        metadata: { packageId, referencedBookings: count },
+      });
+
+      res.json({ message: 'Category removed from package. Existing bookings remain unchanged.' });
+      return;
     }
 
     const { error } = await supabase
@@ -616,7 +633,7 @@ packagesRouter.delete(
       metadata: { packageId },
     });
 
-    res.json({ message: 'Unused category removed.' });
+    res.json({ message: 'Category removed.' });
   })
 );
 
