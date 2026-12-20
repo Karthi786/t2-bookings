@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { useParams } from 'next/navigation';
+import { useParams, useRouter } from 'next/navigation';
 import { ArrowLeft, Plus, Trash2, Edit3, Check, Ban, Loader2 } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { DestinationPicker } from '@/components/DestinationPicker';
@@ -42,10 +42,13 @@ interface PackageDetail extends TravelPackage {
 
 export default function PackageDetailPage() {
   const params = useParams<{ id: string }>();
+  const router = useRouter();
   const { user } = useAuth();
   const { showToast } = useToast();
   const [pkg, setPkg] = useState<PackageDetail | null>(null);
   const [loading, setLoading] = useState(true);
+  const [pkgDeleteOpen, setPkgDeleteOpen] = useState(false);
+  const [deletingPkg, setDeletingPkg] = useState(false);
 
   // Add Category Modal
   const [catModalOpen, setCatModalOpen] = useState(false);
@@ -63,6 +66,8 @@ export default function PackageDetailPage() {
   const [depSeats, setDepSeats] = useState('');
   const [depStatus, setDepStatus] = useState<DepartureStatus>('available');
   const [depNotes, setDepNotes] = useState('');
+  const [depDeleteTarget, setDepDeleteTarget] = useState<PackageDeparture | null>(null);
+  const [deletingDep, setDeletingDep] = useState(false);
 
   // Edit Package Modal
   const [editOpen, setEditOpen] = useState(false);
@@ -187,6 +192,24 @@ export default function PackageDetailPage() {
     }
   };
 
+  const handleDeleteDeparture = async (dep: PackageDeparture) => {
+    if (!pkg) return;
+    setDeletingDep(true);
+    try {
+      const res = await apiRequest<{ message?: string }>(
+        `/api/packages/${pkg.id}/departures/${dep.id}`,
+        { method: 'DELETE' }
+      );
+      showToast('success', res.message ?? 'Departure date removed.');
+      setDepDeleteTarget(null);
+      await loadPackage();
+    } catch (err) {
+      showToast('error', err instanceof ApiError ? err.message : 'Cannot remove departure date.');
+    } finally {
+      setDeletingDep(false);
+    }
+  };
+
   const handleAddDeparture = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!pkg) return;
@@ -224,6 +247,21 @@ export default function PackageDetailPage() {
       await loadPackage();
     } catch (err) {
       showToast('error', err instanceof ApiError ? err.message : 'Failed to update departure.');
+    }
+  };
+
+  const handleDeletePackage = async () => {
+    if (!pkg) return;
+    setDeletingPkg(true);
+    try {
+      const res = await apiRequest<{ message?: string }>(`/api/packages/${pkg.id}`, {
+        method: 'DELETE',
+      });
+      showToast('success', res.message ?? 'Package deleted.');
+      router.push('/packages');
+    } catch (err) {
+      showToast('error', err instanceof ApiError ? err.message : 'Unable to delete package.');
+      setDeletingPkg(false);
     }
   };
 
@@ -281,6 +319,14 @@ export default function PackageDetailPage() {
                   Deactivate
                 </button>
               ) : null}
+              <button
+                type="button"
+                onClick={() => setPkgDeleteOpen(true)}
+                className="t2-btn-danger"
+              >
+                <Trash2 className="h-4 w-4" />
+                Delete
+              </button>
             </div>
           </div>
 
@@ -366,6 +412,7 @@ export default function PackageDetailPage() {
                       <th className="t2-table-th">Status</th>
                       <th className="t2-table-th">Notes</th>
                       <th className="t2-table-th text-right">Update Status</th>
+                      <th className="t2-table-th text-right">Action</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -394,6 +441,15 @@ export default function PackageDetailPage() {
                             <option value="full">Full</option>
                             <option value="closed">Closed</option>
                           </select>
+                        </td>
+                        <td className="t2-table-td text-right">
+                          <button
+                            type="button"
+                            onClick={() => setDepDeleteTarget(d)}
+                            className="text-error-600 hover:underline text-sm inline-flex items-center gap-1"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" /> Remove
+                          </button>
                         </td>
                       </tr>
                     ))}
@@ -731,6 +787,77 @@ export default function PackageDetailPage() {
                 </div>
               </div>
             ) : null}
+          </Modal>
+
+          <Modal
+            open={Boolean(depDeleteTarget)}
+            onClose={() => !deletingDep && setDepDeleteTarget(null)}
+            title="Confirm delete"
+          >
+            {depDeleteTarget ? (
+              <div className="space-y-4">
+                <p className="text-sm text-neutral-700">
+                  Are you sure you want to remove the departure date{' '}
+                  <span className="font-semibold text-neutral-900">
+                    {formatDateRange(depDeleteTarget.startDate, depDeleteTarget.endDate)}
+                  </span>
+                  ?
+                </p>
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    disabled={deletingDep}
+                    onClick={() => setDepDeleteTarget(null)}
+                    className="t2-btn-secondary"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={deletingDep}
+                    onClick={() => void handleDeleteDeparture(depDeleteTarget)}
+                    className="t2-btn-danger"
+                  >
+                    {deletingDep ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+                    Confirm delete
+                  </button>
+                </div>
+              </div>
+            ) : null}
+          </Modal>
+
+          <Modal
+            open={pkgDeleteOpen}
+            onClose={() => !deletingPkg && setPkgDeleteOpen(false)}
+            title="Confirm delete"
+          >
+            <div className="space-y-4">
+              <p className="text-sm text-neutral-700">
+                Are you sure you want to permanently delete{' '}
+                <span className="font-semibold text-neutral-900">{pkg.name}</span>? All categories,
+                departure dates, and bookings associated with this package will be deleted
+                permanently.
+              </p>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={deletingPkg}
+                  onClick={() => setPkgDeleteOpen(false)}
+                  className="t2-btn-secondary"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={deletingPkg}
+                  onClick={() => void handleDeletePackage()}
+                  className="t2-btn-danger"
+                >
+                  {deletingPkg ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+                  Confirm delete
+                </button>
+              </div>
+            </div>
           </Modal>
         </div>
       )}

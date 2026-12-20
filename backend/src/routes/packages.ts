@@ -772,3 +772,136 @@ packagesRouter.patch(
     });
   })
 );
+
+packagesRouter.delete(
+  '/:id/departures/:departureId',
+  asyncHandler(async (req, res) => {
+    const packageId = parseUuidParam(req.params.id, 'package ID');
+    const departureId = parseUuidParam(req.params.departureId, 'departure ID');
+    const supabase = getSupabaseAdmin();
+
+    const { count } = await supabase
+      .from('bookings')
+      .select('id', { count: 'exact', head: true })
+      .eq('departure_id', departureId);
+
+    if ((count ?? 0) > 0) {
+      // Soft-remove so existing bookings and historical snapshots stay intact
+      const { error: softErr } = await supabase
+        .from('package_departures')
+        .update({ is_active: false })
+        .eq('id', departureId)
+        .eq('package_id', packageId);
+
+      if (softErr) throw softErr;
+
+      await writeAuditLog({
+        actor: req.authUser!,
+        action: 'PACKAGE_DEPARTURE_DEACTIVATED',
+        entityType: 'package_departure',
+        entityId: departureId,
+        metadata: { packageId, referencedBookings: count },
+      });
+
+      res.json({ message: 'Departure date removed from package. Existing bookings remain unchanged.' });
+      return;
+    }
+
+    const { error } = await supabase
+      .from('package_departures')
+      .delete()
+      .eq('id', departureId)
+      .eq('package_id', packageId);
+
+    if (error) throw error;
+
+    await writeAuditLog({
+      actor: req.authUser!,
+      action: 'PACKAGE_DEPARTURE_DELETED',
+      entityType: 'package_departure',
+      entityId: departureId,
+      metadata: { packageId },
+    });
+
+    res.json({ message: 'Departure date removed.' });
+  })
+);
+
+packagesRouter.delete(
+  '/:id',
+  asyncHandler(async (req, res) => {
+    const packageId = parseUuidParam(req.params.id, 'package ID');
+    const supabase = getSupabaseAdmin();
+
+    const { data: existing, error: fetchErr } = await supabase
+      .from('packages')
+      .select('id, name, destination')
+      .eq('id', packageId)
+      .single();
+
+    if (fetchErr || !existing) {
+      throw new AppError(404, 'PACKAGE_NOT_FOUND', 'Package not found.');
+    }
+
+    const { data: pkgBookings, error: bookingsFetchErr } = await supabase
+      .from('bookings')
+      .select('id')
+      .eq('package_id', packageId);
+
+    if (bookingsFetchErr) throw bookingsFetchErr;
+
+    const bookingIds = (pkgBookings ?? []).map((b: { id: string }) => b.id);
+
+    if (bookingIds.length > 0) {
+      const childTables = [
+        'receipts',
+        'communication_logs',
+        'gst_transactions',
+        'gst_records',
+        'payments',
+      ] as const;
+
+      for (const table of childTables) {
+        const { error: childErr } = await supabase
+          .from(table)
+          .delete()
+          .in('booking_id', bookingIds);
+        if (childErr) throw childErr;
+      }
+
+      const { error: bookingsDelErr } = await supabase
+        .from('bookings')
+        .delete()
+        .eq('package_id', packageId);
+      if (bookingsDelErr) throw bookingsDelErr;
+    }
+
+    const { error: depDelErr } = await supabase
+      .from('package_departures')
+      .delete()
+      .eq('package_id', packageId);
+    if (depDelErr) throw depDelErr;
+
+    const { error: catDelErr } = await supabase
+      .from('package_categories')
+      .delete()
+      .eq('package_id', packageId);
+    if (catDelErr) throw catDelErr;
+
+    const { error: pkgDelErr } = await supabase
+      .from('packages')
+      .delete()
+      .eq('id', packageId);
+    if (pkgDelErr) throw pkgDelErr;
+
+    await writeAuditLog({
+      actor: req.authUser!,
+      action: 'PACKAGE_DELETED',
+      entityType: 'package',
+      entityId: packageId,
+      oldValues: existing,
+    });
+
+    res.json({ message: 'Package and all associated data deleted permanently.' });
+  })
+);
