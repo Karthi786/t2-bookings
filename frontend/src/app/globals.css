@@ -3,6 +3,7 @@
 @tailwind utilities;
 
 :root {
+  --font-roboto: 'Roboto', sans-serif;
   /* Primary 50-950 scale anchored on #e51a35 */
   --color-primary-50: #fef2f3;
   --color-primary-100: #fde3e6;
