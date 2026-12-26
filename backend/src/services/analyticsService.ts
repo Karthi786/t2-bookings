@@ -7,6 +7,7 @@ export interface AnalyticsFilters {
   search?: string;
   packageId?: string;
   categoryId?: string;
+  departureId?: string;
   destination?: string;
   travelFrom?: string;
   travelTo?: string;
@@ -151,6 +152,7 @@ export async function queryFilteredAnalytics(
   pageSize: number;
   summary: AnalyticsSummary;
 }> {
+  const startMs = Date.now();
   const supabase = getSupabaseAdmin();
 
   const sortBy = filters.sortBy && ALLOWED_SORT_COLUMNS.has(filters.sortBy) ? filters.sortBy : 'created_at';
@@ -225,6 +227,7 @@ export async function queryFilteredAnalytics(
 
   if (filters.packageId) query = query.eq('package_id', filters.packageId);
   if (filters.categoryId) query = query.eq('category_id', filters.categoryId);
+  if (filters.departureId) query = query.eq('departure_id', filters.departureId);
   if (filters.destination) {
     const dest = escapePostgrestSearch(filters.destination);
     if (dest) query = query.ilike('destination_snapshot', `%${dest}%`);
@@ -474,6 +477,17 @@ export async function queryFilteredAnalytics(
     ? filtered.slice((page - 1) * pageSize, (page - 1) * pageSize + pageSize)
     : filtered;
 
+  console.info(
+    JSON.stringify({
+      level: 'info',
+      event: 'analytics_query',
+      durationMs: Date.now() - startMs,
+      matchedCount: filtered.length,
+      page,
+      pageSize,
+    })
+  );
+
   return {
     items,
     total: filtered.length,
@@ -481,4 +495,234 @@ export async function queryFilteredAnalytics(
     pageSize,
     summary,
   };
+}
+
+/**
+ * Pure non-PII aggregate summary counts for the dashboard KPI strip.
+ * Safe to cache in Redis/Valkey.
+ */
+export async function getDashboardSummaryStats(): Promise<AnalyticsSummary> {
+  const startMs = Date.now();
+  const supabase = getSupabaseAdmin();
+
+  const [
+    { data: pkgStats, error: pkgErr },
+    { count: totalCustomersCount, error: custErr },
+    { data: bookingStats, error: bookErr },
+    { data: validPayments, error: payErr },
+  ] = await Promise.all([
+    supabase.from('packages').select('status'),
+    supabase.from('customers').select('id', { count: 'exact', head: true }),
+    supabase
+      .from('bookings')
+      .select('booking_status, program_status, number_of_persons, final_agreed_amount'),
+    supabase.from('payments').select('amount, payment_type').eq('is_voided', false),
+  ]);
+
+  if (pkgErr) throw pkgErr;
+  if (custErr) throw custErr;
+  if (bookErr) throw bookErr;
+  if (payErr) throw payErr;
+
+  let totalPassengers = 0;
+  let valuePaise = 0;
+  let upcomingPrograms = 0;
+  let inProgressPrograms = 0;
+  let completedPrograms = 0;
+
+  for (const b of bookingStats ?? []) {
+    if (b.booking_status !== 'cancelled') {
+      totalPassengers += Number(b.number_of_persons ?? 0);
+      valuePaise += toPaise(Number(b.final_agreed_amount ?? 0));
+    }
+    if (b.program_status === 'upcoming') upcomingPrograms += 1;
+    else if (b.program_status === 'in_progress') inProgressPrograms += 1;
+    else if (b.program_status === 'completed') completedPrograms += 1;
+  }
+
+  let receivedPaise = 0;
+  let refundPaise = 0;
+  for (const p of validPayments ?? []) {
+    const pPaise = toPaise(Number(p.amount ?? 0));
+    if (p.payment_type === 'refund') {
+      refundPaise += pPaise;
+      receivedPaise -= pPaise;
+    } else {
+      receivedPaise += pPaise;
+    }
+  }
+
+  const outstandingPaise = Math.max(0, valuePaise - receivedPaise);
+  const totalPackages = (pkgStats ?? []).length;
+  const activePackages = (pkgStats ?? []).filter((p) => p.status === 'active').length;
+
+  console.info(
+    JSON.stringify({
+      level: 'info',
+      event: 'dashboard_summary_stats_query',
+      durationMs: Date.now() - startMs,
+      bookingCount: (bookingStats ?? []).length,
+    })
+  );
+
+  return {
+    totalPackages,
+    activePackages,
+    totalCustomers: totalCustomersCount ?? 0,
+    totalBookings: (bookingStats ?? []).length,
+    totalPassengers,
+    totalPackageValue: fromPaise(valuePaise),
+    totalAdvanceReceived: fromPaise(receivedPaise),
+    totalRefunds: fromPaise(refundPaise),
+    outstandingBalance: fromPaise(outstandingPaise),
+    upcomingPrograms,
+    inProgressPrograms,
+    completedPrograms,
+    totalPaymentTransactions: (validPayments ?? []).length,
+    gstApplicableCount: 0,
+    gstPaidCount: 0,
+    gstPartiallyPaidCount: 0,
+    gstPendingCount: 0,
+    totalGstCollected: 0,
+    totalGstPending: 0,
+  };
+}
+
+/**
+ * Fetches the latest booking rows with customer details directly from PostgreSQL.
+ * Never cached in Redis because it contains customer PII.
+ */
+export async function getRecentBookings(limit = 8): Promise<EnrichedBookingRow[]> {
+  const safeLimit = Math.max(1, Math.min(25, Math.floor(limit)));
+  const supabase = getSupabaseAdmin();
+
+  const { data: recentRaw, error: recErr } = await supabase
+    .from('bookings')
+    .select(
+      `
+      id,
+      booking_code,
+      customer_id,
+      package_id,
+      category_id,
+      departure_id,
+      package_name_snapshot,
+      destination_snapshot,
+      category_name_snapshot,
+      pricing_unit_snapshot,
+      travel_start_snapshot,
+      travel_end_snapshot,
+      duration_days_snapshot,
+      duration_nights_snapshot,
+      customer_type,
+      number_of_persons,
+      package_amount,
+      discount_amount,
+      final_agreed_amount,
+      price_overridden,
+      booking_date,
+      booking_status,
+      program_status,
+      customer_source,
+      payment_qr_shared,
+      assigned_employee_id,
+      created_at,
+      customers:customer_id (
+        id,
+        customer_code,
+        full_name,
+        primary_mobile,
+        whatsapp_number,
+        email,
+        customer_source
+      ),
+      assignee:assigned_employee_id (
+        id,
+        full_name
+      ),
+      payments (
+        id,
+        amount,
+        payment_type,
+        payment_method,
+        payment_date,
+        is_voided
+      )
+      `
+    )
+    .order('created_at', { ascending: false })
+    .limit(safeLimit);
+
+  if (recErr) throw recErr;
+
+  return (recentRaw ?? []).map((raw) => {
+    const cust = Array.isArray(raw.customers) ? raw.customers[0] : raw.customers;
+    const assignee = Array.isArray(raw.assignee) ? raw.assignee[0] : raw.assignee;
+    const payRows = Array.isArray(raw.payments) ? raw.payments : [];
+    const paySummary = computePaymentSummary(Number(raw.final_agreed_amount ?? 0), payRows);
+    const nonVoided = payRows.filter((p) => !p.is_voided);
+
+    return {
+      id: raw.id as string,
+      bookingCode: raw.booking_code as string,
+      customerId: raw.customer_id as string,
+      customerCode: (cust?.customer_code as string | undefined) ?? '',
+      customerName: (cust?.full_name as string | null) ?? '',
+      primaryMobile: (cust?.primary_mobile as string | null) ?? '',
+      whatsappNumber: (cust?.whatsapp_number as string | null) ?? '',
+      email: (cust?.email as string | null) ?? '',
+      destination: (raw.destination_snapshot as string | null) ?? '',
+      packageId: (raw.package_id as string | null) ?? null,
+      packageName: (raw.package_name_snapshot as string | null) ?? '',
+      categoryId: (raw.category_id as string | null) ?? null,
+      categoryName: (raw.category_name_snapshot as string | null) ?? '',
+      pricingUnit: (raw.pricing_unit_snapshot as string | null) ?? null,
+      departureId: (raw.departure_id as string | null) ?? null,
+      travelStart: (raw.travel_start_snapshot as string | null) ?? null,
+      travelEnd: (raw.travel_end_snapshot as string | null) ?? null,
+      durationDays: (raw.duration_days_snapshot as number | null) ?? null,
+      durationNights: (raw.duration_nights_snapshot as number | null) ?? null,
+      customerType: (raw.customer_type as string | null) ?? null,
+      numberOfPersons: Number(raw.number_of_persons ?? 0),
+      packageAmount: Number(raw.package_amount ?? 0),
+      discountAmount: Number(raw.discount_amount ?? 0),
+      finalAgreedAmount: Number(raw.final_agreed_amount ?? 0),
+      totalReceived: paySummary.totalReceived,
+      totalRefunded: paySummary.totalRefunded,
+      netReceived: paySummary.netReceived,
+      outstandingBalance: paySummary.outstandingBalance,
+      paymentCount: paySummary.paymentCount,
+      paymentStatus: paySummary.paymentStatus,
+      paymentMethods: Array.from(new Set(nonVoided.map((p) => String(p.payment_method)))),
+      latestPaymentDate: null,
+      gstApplicable: false,
+      gstPercentage: 0,
+      gstAmount: 0,
+      gstPaidAmount: 0,
+      gstOutstanding: 0,
+      gstStatus: 'not_applicable',
+      gstin: '',
+      gstInvoiceRef: '',
+      bookingStatus: raw.booking_status as string,
+      programStatus: raw.program_status as string,
+      customerSource: ((raw.customer_source ?? cust?.customer_source) as string | null) ?? null,
+      paymentQrShared: (raw.payment_qr_shared as boolean | null) ?? null,
+      assignedEmployeeId: (raw.assigned_employee_id as string | null) ?? null,
+      assignedEmployeeName: (assignee?.full_name as string | undefined) ?? '',
+      priceOverridden: Boolean(raw.price_overridden),
+      bookingDate: raw.booking_date as string,
+      createdAt: raw.created_at as string,
+    };
+  });
+}
+
+export async function getDashboardOverview(): Promise<{
+  summary: AnalyticsSummary;
+  recentBookings: EnrichedBookingRow[];
+}> {
+  const [summary, recentBookings] = await Promise.all([
+    getDashboardSummaryStats(),
+    getRecentBookings(8),
+  ]);
+  return { summary, recentBookings };
 }

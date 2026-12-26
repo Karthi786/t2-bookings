@@ -3,6 +3,8 @@ import { getSupabaseAdmin } from '../lib/supabase';
 import { AppError, asyncHandler } from '../lib/errors';
 import { escapePostgrestSearch } from '../lib/sanitize';
 import { writeAuditLog } from '../lib/audit';
+import { CACHE_KEYS, getOrSetCache, invalidatePackageCaches } from '../lib/cache';
+import { getEnv } from '../config/env';
 import { requireAuth, requireRole } from '../middleware/auth';
 import { parseUuidParam, validateBody } from '../middleware/validate';
 import {
@@ -39,126 +41,135 @@ packagesRouter.get(
   '/',
   asyncHandler(async (req, res) => {
     const supabase = getSupabaseAdmin();
+    const env = getEnv();
     const status = typeof req.query.status === 'string' ? req.query.status : undefined;
     const destination = typeof req.query.destination === 'string' ? req.query.destination : undefined;
     const search = typeof req.query.search === 'string' ? req.query.search : undefined;
+    const validStatus = status && ['draft', 'active', 'inactive'].includes(status) ? status : undefined;
+    const canCache = !destination && !search;
+    const cacheKey = CACHE_KEYS.packagesList(validStatus ?? 'all');
 
-    let query = supabase
-      .from('packages')
-      .select(
-        `
-        id,
-        name,
-        destination,
-        description,
-        duration_days,
-        duration_nights,
-        itinerary,
-        status,
-        created_at,
-        updated_at,
-        package_categories (
+    const loadFormatted = async () => {
+      let query = supabase
+        .from('packages')
+        .select(
+          `
           id,
           name,
-          pricing_unit,
-          price,
+          destination,
           description,
-          is_active,
-          created_at
-        ),
-        package_departures (
-          id,
-          start_date,
-          end_date,
-          available_seats,
+          duration_days,
+          duration_nights,
+          itinerary,
           status,
-          notes,
-          is_active,
-          created_at
+          created_at,
+          updated_at,
+          package_categories (
+            id,
+            name,
+            pricing_unit,
+            price,
+            description,
+            is_active,
+            created_at
+          ),
+          package_departures (
+            id,
+            start_date,
+            end_date,
+            available_seats,
+            status,
+            notes,
+            is_active,
+            created_at
+          )
+          `
         )
-        `
-      )
-      .order('created_at', { ascending: false });
+        .order('created_at', { ascending: false });
 
-    if (status && ['draft', 'active', 'inactive'].includes(status)) {
-      query = query.eq('status', status);
-    }
-    if (destination) {
-      const safeDest = escapePostgrestSearch(destination);
-      if (safeDest) query = query.ilike('destination', `%${safeDest}%`);
-    }
-    if (search) {
-      const safeSearch = escapePostgrestSearch(search);
-      if (safeSearch) {
-        query = query.or(`name.ilike.%${safeSearch}%,destination.ilike.%${safeSearch}%`);
+      if (validStatus) {
+        query = query.eq('status', validStatus);
       }
-    }
-
-    const [{ data: packages, error }, { data: bookingAgg }] = await Promise.all([
-      query,
-      supabase
-        .from('bookings')
-        .select('package_id, departure_id, number_of_persons, booking_status')
-        .neq('booking_status', 'cancelled'),
-    ]);
-
-    if (error) throw error;
-
-    // Count booked seats per departure & total bookings per package
-    const bookedByPkg = new Map<string, number>();
-    const bookedPaxByDep = new Map<string, number>();
-    for (const b of bookingAgg ?? []) {
-      if (b.package_id) {
-        bookedByPkg.set(b.package_id as string, (bookedByPkg.get(b.package_id as string) ?? 0) + 1);
+      if (destination) {
+        const safeDest = escapePostgrestSearch(destination);
+        if (safeDest) query = query.ilike('destination', `%${safeDest}%`);
       }
-      if (b.departure_id) {
-        const current = bookedPaxByDep.get(b.departure_id as string) ?? 0;
-        bookedPaxByDep.set(b.departure_id as string, current + Number(b.number_of_persons ?? 0));
+      if (search) {
+        const safeSearch = escapePostgrestSearch(search);
+        if (safeSearch) {
+          query = query.or(`name.ilike.%${safeSearch}%,destination.ilike.%${safeSearch}%`);
+        }
       }
-    }
 
-    const formatted = (packages ?? []).map((p) => {
-      const cats = Array.isArray(p.package_categories) ? p.package_categories : [];
-      const deps = Array.isArray(p.package_departures) ? p.package_departures : [];
-      return {
-        id: p.id,
-        name: p.name,
-        destination: p.destination,
-        description: p.description,
-        durationDays: p.duration_days,
-        durationNights: p.duration_nights,
-        itinerary: p.itinerary,
-        status: p.status,
-        bookingCount: bookedByPkg.get(p.id as string) ?? 0,
-        createdAt: p.created_at,
-        updatedAt: p.updated_at,
-        categories: cats
-          .filter((c) => c.is_active !== false)
-          .map((c) => ({
-            id: c.id,
-            name: c.name,
-            pricingUnit: c.pricing_unit,
-            price: Number(c.price),
-            description: c.description,
-            isActive: c.is_active,
-            createdAt: c.created_at,
-          })),
-        departures: deps
-          .slice()
-          .sort((a, b) => String(a.start_date).localeCompare(String(b.start_date)))
-          .map((d) => ({
-            id: d.id,
-            startDate: d.start_date,
-            endDate: d.end_date,
-            availableSeats: d.available_seats,
-            bookedSeats: bookedPaxByDep.get(d.id as string) ?? 0,
-            status: d.status,
-            notes: d.notes,
-            isActive: d.is_active,
-            createdAt: d.created_at,
-          })),
-      };
-    });
+      const [{ data: packages, error }, { data: bookingAgg }] = await Promise.all([
+        query,
+        supabase
+          .from('bookings')
+          .select('package_id, departure_id, number_of_persons, booking_status')
+          .neq('booking_status', 'cancelled'),
+      ]);
+
+      if (error) throw error;
+
+      const bookedByPkg = new Map<string, number>();
+      const bookedPaxByDep = new Map<string, number>();
+      for (const b of bookingAgg ?? []) {
+        if (b.package_id) {
+          bookedByPkg.set(b.package_id as string, (bookedByPkg.get(b.package_id as string) ?? 0) + 1);
+        }
+        if (b.departure_id) {
+          const current = bookedPaxByDep.get(b.departure_id as string) ?? 0;
+          bookedPaxByDep.set(b.departure_id as string, current + Number(b.number_of_persons ?? 0));
+        }
+      }
+
+      return (packages ?? []).map((p) => {
+        const cats = Array.isArray(p.package_categories) ? p.package_categories : [];
+        const deps = Array.isArray(p.package_departures) ? p.package_departures : [];
+        return {
+          id: p.id,
+          name: p.name,
+          destination: p.destination,
+          description: p.description,
+          durationDays: p.duration_days,
+          durationNights: p.duration_nights,
+          itinerary: p.itinerary,
+          status: p.status,
+          bookingCount: bookedByPkg.get(p.id as string) ?? 0,
+          createdAt: p.created_at,
+          updatedAt: p.updated_at,
+          categories: cats
+            .filter((c) => c.is_active !== false)
+            .map((c) => ({
+              id: c.id,
+              name: c.name,
+              pricingUnit: c.pricing_unit,
+              price: Number(c.price),
+              description: c.description,
+              isActive: c.is_active,
+              createdAt: c.created_at,
+            })),
+          departures: deps
+            .slice()
+            .sort((a, b) => String(a.start_date).localeCompare(String(b.start_date)))
+            .map((d) => ({
+              id: d.id,
+              startDate: d.start_date,
+              endDate: d.end_date,
+              availableSeats: d.available_seats,
+              bookedSeats: bookedPaxByDep.get(d.id as string) ?? 0,
+              status: d.status,
+              notes: d.notes,
+              isActive: d.is_active,
+              createdAt: d.created_at,
+            })),
+        };
+      });
+    };
+
+    const formatted = canCache
+      ? (await getOrSetCache(cacheKey, env.CACHE_TTL_PACKAGES, loadFormatted)).data
+      : await loadFormatted();
 
     res.json({ packages: formatted });
   })
@@ -183,28 +194,35 @@ const DEFAULT_DESTINATIONS = [
 packagesRouter.get(
   '/destinations',
   asyncHandler(async (_req, res) => {
-    const supabase = getSupabaseAdmin();
-    const { data, error } = await supabase
-      .from('packages')
-      .select('destination')
-      .neq('destination', '');
+    const env = getEnv();
+    const { data: destinations } = await getOrSetCache(
+      CACHE_KEYS.destinations,
+      env.CACHE_TTL_DESTINATIONS,
+      async () => {
+        const supabase = getSupabaseAdmin();
+        const { data, error } = await supabase
+          .from('packages')
+          .select('destination')
+          .neq('destination', '');
 
-    if (error) throw error;
+        if (error) throw error;
 
-    const seen = new Map<string, string>();
-    for (const d of DEFAULT_DESTINATIONS) {
-      seen.set(d.toLowerCase(), d);
-    }
-    for (const row of data ?? []) {
-      const val = String(row.destination ?? '').trim();
-      if (!val || val.toLowerCase() === 'other') continue;
-      if (!seen.has(val.toLowerCase())) {
-        seen.set(val.toLowerCase(), val);
+        const seen = new Map<string, string>();
+        for (const d of DEFAULT_DESTINATIONS) {
+          seen.set(d.toLowerCase(), d);
+        }
+        for (const row of data ?? []) {
+          const val = String(row.destination ?? '').trim();
+          if (!val || val.toLowerCase() === 'other') continue;
+          if (!seen.has(val.toLowerCase())) {
+            seen.set(val.toLowerCase(), val);
+          }
+        }
+
+        return Array.from(seen.values()).sort((a, b) =>
+          a.localeCompare(b, 'en', { sensitivity: 'base' })
+        );
       }
-    }
-
-    const destinations = Array.from(seen.values()).sort((a, b) =>
-      a.localeCompare(b, 'en', { sensitivity: 'base' })
     );
 
     res.json({ destinations });
@@ -417,6 +435,8 @@ packagesRouter.post(
       },
     });
 
+    await invalidatePackageCaches(pkg.id as string);
+
     res.status(201).json({ package: pkg });
   })
 );
@@ -485,6 +505,8 @@ packagesRouter.patch(
       newValues: updates,
     });
 
+    await invalidatePackageCaches(packageId);
+
     res.json({ package: updated });
   })
 );
@@ -520,6 +542,8 @@ packagesRouter.post(
       entityId: cat.id as string,
       newValues: { package_id: packageId, ...body },
     });
+
+    await invalidatePackageCaches(packageId);
 
     res.status(201).json({
       category: {
@@ -570,6 +594,8 @@ packagesRouter.patch(
       newValues: updates,
     });
 
+    await invalidatePackageCaches(packageId);
+
     res.json({
       category: {
         id: cat.id,
@@ -585,6 +611,7 @@ packagesRouter.patch(
 
 packagesRouter.delete(
   '/:id/categories/:categoryId',
+  requireRole('owner', 'manager'),
   asyncHandler(async (req, res) => {
     const packageId = parseUuidParam(req.params.id, 'package ID');
     const categoryId = parseUuidParam(req.params.categoryId, 'category ID');
@@ -613,7 +640,9 @@ packagesRouter.delete(
         metadata: { packageId, referencedBookings: count },
       });
 
-      res.json({ message: 'Category removed from package. Existing bookings remain unchanged.' });
+      await invalidatePackageCaches(packageId);
+
+    res.json({ message: 'Category removed from package. Existing bookings remain unchanged.' });
       return;
     }
 
@@ -632,6 +661,8 @@ packagesRouter.delete(
       entityId: categoryId,
       metadata: { packageId },
     });
+
+    await invalidatePackageCaches(packageId);
 
     res.json({ message: 'Category removed.' });
   })
@@ -685,6 +716,8 @@ packagesRouter.post(
       entityId: dep.id as string,
       newValues: { package_id: packageId, ...body },
     });
+
+    await invalidatePackageCaches(packageId);
 
     res.status(201).json({
       departure: {
@@ -759,6 +792,8 @@ packagesRouter.patch(
       newValues: updates,
     });
 
+    await invalidatePackageCaches(packageId);
+
     res.json({
       departure: {
         id: dep.id,
@@ -775,6 +810,7 @@ packagesRouter.patch(
 
 packagesRouter.delete(
   '/:id/departures/:departureId',
+  requireRole('owner', 'manager'),
   asyncHandler(async (req, res) => {
     const packageId = parseUuidParam(req.params.id, 'package ID');
     const departureId = parseUuidParam(req.params.departureId, 'departure ID');
@@ -803,7 +839,9 @@ packagesRouter.delete(
         metadata: { packageId, referencedBookings: count },
       });
 
-      res.json({ message: 'Departure date removed from package. Existing bookings remain unchanged.' });
+      await invalidatePackageCaches(packageId);
+
+    res.json({ message: 'Departure date removed from package. Existing bookings remain unchanged.' });
       return;
     }
 
@@ -823,12 +861,15 @@ packagesRouter.delete(
       metadata: { packageId },
     });
 
+    await invalidatePackageCaches(packageId);
+
     res.json({ message: 'Departure date removed.' });
   })
 );
 
 packagesRouter.delete(
   '/:id',
+  requireRole('owner', 'manager'),
   asyncHandler(async (req, res) => {
     const packageId = parseUuidParam(req.params.id, 'package ID');
     const supabase = getSupabaseAdmin();
@@ -901,6 +942,8 @@ packagesRouter.delete(
       entityId: packageId,
       oldValues: existing,
     });
+
+    await invalidatePackageCaches(packageId);
 
     res.json({ message: 'Package and all associated data deleted permanently.' });
   })

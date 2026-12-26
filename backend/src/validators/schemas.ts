@@ -27,6 +27,12 @@ export const loginSchema = z
   })
   .strict();
 
+export const refreshSchema = z
+  .object({
+    refreshToken: z.string().min(10, 'Refresh token is required').max(2048),
+  })
+  .strict();
+
 export const updateSettingsSchema = z
   .object({
     registrationEnabled: z.boolean().optional(),
@@ -194,6 +200,7 @@ export const createCustomerWithBookingSchema = z
   .object({
     customer: customerFieldsSchema.optional().default({}),
     existingCustomerId: z.string().uuid().nullable().optional(),
+    enquiryId: z.string().uuid().nullable().optional(),
     booking: z
       .object({
         packageId: z.string().uuid().nullable().optional(),
@@ -318,6 +325,7 @@ export const analyticsFilterSchema = z.object({
   search: z.string().max(120).optional(),
   packageId: z.string().uuid().optional(),
   categoryId: z.string().uuid().optional(),
+  departureId: z.string().uuid().optional(),
   destination: z.string().max(120).optional(),
   travelFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   travelTo: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
@@ -370,3 +378,84 @@ export const exportFilterSchema = analyticsFilterSchema.extend({
     .optional()
     .default('bookings'),
 });
+
+// -----------------------------------------------------------------------------
+// Enquiry Management Schemas (exact 5-stage pipeline)
+// -----------------------------------------------------------------------------
+const optionalDate = z
+  .string()
+  .trim()
+  .nullable()
+  .optional()
+  .transform((v) => (v === '' ? null : v))
+  .refine((v) => !v || /^\d{4}-\d{2}-\d{2}$/.test(v), {
+    message: 'Enter a valid date (YYYY-MM-DD)',
+  });
+
+export const enquiryStatusEnum = z.enum(
+  ['follow_up', 'interested', 'converted', 'lost'],
+  {
+    errorMap: () => ({ message: 'Select a valid status (Follow-up, Interested, Converted, or Lost).' }),
+  }
+);
+
+export const createEnquirySchema = z
+  .object({
+    fullName: optionalText(180),
+    mobileNumber: optionalPhone,
+    interestedDestination: optionalText(120),
+    interestedPackageId: z.string().uuid().nullable().optional(),
+    interestedDepartureId: z.string().uuid().nullable().optional(),
+    numberOfPersons: z.number().int().min(1).max(500).nullable().optional(),
+    enquirySource: z
+      .enum(['whatsapp', 'phone_call', 'instagram', 'website', 'referral', 'other'])
+      .nullable()
+      .optional(),
+    nextFollowUpDate: optionalDate,
+    notes: z.string().trim().max(4000).optional().default(''),
+    status: enquiryStatusEnum,
+  })
+  .strict();
+
+export const updateEnquirySchema = z
+  .object({
+    fullName: optionalText(180),
+    mobileNumber: optionalPhone,
+    interestedDestination: optionalText(120),
+    interestedPackageId: z.string().uuid().nullable().optional(),
+    interestedDepartureId: z.string().uuid().nullable().optional(),
+    numberOfPersons: z.number().int().min(1).max(500).nullable().optional(),
+    enquirySource: z
+      .enum(['whatsapp', 'phone_call', 'instagram', 'website', 'referral', 'other'])
+      .nullable()
+      .optional(),
+    nextFollowUpDate: optionalDate,
+    notes: z.string().trim().max(4000).optional(),
+    status: enquiryStatusEnum.optional(),
+    assignedEmployeeId: z.string().uuid().optional(),
+  })
+  .strict();
+
+export const enquiryNoteSchema = z
+  .object({
+    note: z.string().trim().min(1, 'Note cannot be empty').max(2000),
+  })
+  .strict();
+
+export const enquiryQuerySchema = z
+  .object({
+    search: z.string().trim().max(120).optional(),
+    status: enquiryStatusEnum.optional(),
+    destination: z.string().trim().max(120).optional(),
+    packageId: z.string().uuid().optional(),
+    departureId: z.string().uuid().optional(),
+    assignedEmployeeId: z.string().uuid().optional(),
+    sortBy: z
+      .enum(['created_at', 'next_follow_up_date', 'expected_travel_date', 'enquiry_code'])
+      .optional()
+      .default('created_at'),
+    sortDir: z.enum(['asc', 'desc']).optional().default('desc'),
+    page: z.coerce.number().int().min(1).max(1000).optional().default(1),
+    pageSize: z.coerce.number().int().min(1).max(100).optional().default(25),
+  })
+  .strict();

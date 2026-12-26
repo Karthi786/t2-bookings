@@ -3,8 +3,11 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import {
+  ApiError,
+  SESSION_MAX_AGE_MS,
   apiRequest,
   clearStoredSession,
+  getStoredRefreshToken,
   getStoredToken,
   setStoredSession,
   setUnauthorizedHandler,
@@ -44,7 +47,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const refreshUser = useCallback(async () => {
     const token = getStoredToken();
-    if (!token) {
+    const refreshToken = getStoredRefreshToken();
+    if (!token && !refreshToken) {
       setUser(null);
       setLoading(false);
       return;
@@ -52,9 +56,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     try {
       const data = await apiRequest<{ user: UserProfile }>('/api/auth/me');
       setUser(data.user);
-    } catch {
-      clearStoredSession();
-      setUser(null);
+    } catch (err) {
+      if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+        clearStoredSession();
+        setUser(null);
+      }
     } finally {
       setLoading(false);
     }
@@ -67,13 +73,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const login = useCallback(async (email: string, password: string) => {
     const data = await apiRequest<{
       user: UserProfile;
-      session: { accessToken: string };
+      session: { accessToken: string; refreshToken?: string };
     }>('/api/auth/login', {
       method: 'POST',
       auth: false,
       body: JSON.stringify({ email, password }),
     });
-    setStoredSession(data.session.accessToken, JSON.stringify(data.user));
+    setStoredSession(
+      data.session.accessToken,
+      JSON.stringify(data.user),
+      data.session.refreshToken,
+      Date.now() + SESSION_MAX_AGE_MS
+    );
     setUser(data.user);
   }, []);
 
@@ -88,14 +99,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         message?: string;
         pendingApproval?: boolean;
         user: UserProfile;
-        session: { accessToken: string } | null;
+        session: { accessToken: string; refreshToken?: string } | null;
       }>('/api/auth/register', {
         method: 'POST',
         auth: false,
         body: JSON.stringify(payload),
       });
       if (data.session?.accessToken) {
-        setStoredSession(data.session.accessToken, JSON.stringify(data.user));
+        setStoredSession(
+          data.session.accessToken,
+          JSON.stringify(data.user),
+          data.session.refreshToken,
+          Date.now() + SESSION_MAX_AGE_MS
+        );
         setUser(data.user);
       }
       return {

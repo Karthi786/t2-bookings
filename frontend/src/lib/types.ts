@@ -16,6 +16,84 @@ export type PaymentMethod = 'upi' | 'bank_transfer' | 'cash' | 'card' | 'other';
 export type PaymentType = 'advance' | 'installment' | 'final' | 'refund' | 'adjustment';
 export type DerivedPaymentStatus = 'pending' | 'partially_paid' | 'fully_paid' | 'overpaid_adjustment';
 export type GstStatus = 'not_applicable' | 'pending' | 'partially_paid' | 'paid';
+export type EnquiryStatus = 'follow_up' | 'interested' | 'converted' | 'lost';
+export type FollowUpBucket = 'overdue' | 'due_today' | 'upcoming' | 'stopped' | 'none';
+
+export interface EnquiryRecord {
+  id: string;
+  enquiryCode: string;
+  fullName: string;
+  mobileNumber: string;
+  interestedDestination: string;
+  interestedPackageId: string | null;
+  interestedPackageName: string;
+  interestedDepartureId: string | null;
+  numberOfPersons: number | null;
+  expectedTravelDate: string | null;
+  expectedTravelEndDate: string | null;
+  enquirySource: CustomerSource | null;
+  notes: string;
+  status: EnquiryStatus;
+  nextFollowUpDate: string | null;
+  followUpBucket: FollowUpBucket;
+  assignedEmployeeId: string;
+  assignedEmployeeName: string;
+  convertedCustomerId: string | null;
+  convertedBookingId: string | null;
+  convertedBookingCode?: string | null;
+  convertedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface EnquiryActivity {
+  id: string;
+  activityType: string;
+  summary: string;
+  metadata?: Record<string, unknown> | null;
+  actorName: string;
+  createdAt: string;
+}
+
+export interface EnquiryDuplicateMatches {
+  enquiries: Array<{
+    id: string | null;
+    enquiryCode: string;
+    fullName: string;
+    status: EnquiryStatus;
+    assignedEmployeeName: string;
+    createdAt: string;
+    canOpen: boolean;
+  }>;
+  customers: Array<{
+    id: string;
+    customerCode: string;
+    fullName: string;
+    primaryMobile: string;
+  }>;
+}
+
+export interface EnquirySummary {
+  followUpCount: number;
+  interestedCount: number;
+  convertedCount: number;
+  lostCount: number;
+  totalCount: number;
+}
+
+export const ENQUIRY_STATUS_LABELS: Record<EnquiryStatus, string> = {
+  follow_up: 'Follow-up',
+  interested: 'Interested',
+  converted: 'Converted',
+  lost: 'Lost',
+};
+
+export const ENQUIRY_STATUSES: EnquiryStatus[] = [
+  'follow_up',
+  'interested',
+  'converted',
+  'lost',
+];
 
 export interface UserProfile {
   id: string;

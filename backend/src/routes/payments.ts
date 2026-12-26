@@ -3,6 +3,7 @@ import { getSupabaseAdmin } from '../lib/supabase';
 import { AppError, asyncHandler } from '../lib/errors';
 import { fromPaise, toPaise } from '../lib/sanitize';
 import { writeAuditLog } from '../lib/audit';
+import { invalidateDashboardCache } from '../lib/cache';
 import { requireAuth, requireRole } from '../middleware/auth';
 import { parseUuidParam, validateBody } from '../middleware/validate';
 import { createPaymentSchema, voidPaymentSchema } from '../validators/schemas';
@@ -199,6 +200,8 @@ paymentsRouter.post(
       },
     });
 
+    await invalidateDashboardCache();
+
     res.status(201).json({
       payment: {
         id: inserted.id,
@@ -269,6 +272,8 @@ paymentsRouter.post(
       oldValues: existing,
       newValues: { is_voided: true, void_reason: voidReason, voided_at: now },
     });
+
+    await invalidateDashboardCache();
 
     res.json({ payment: voided });
   })

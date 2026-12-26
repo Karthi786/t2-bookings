@@ -3,6 +3,7 @@ import { getSupabaseAdmin } from '../lib/supabase';
 import { AppError, asyncHandler } from '../lib/errors';
 import { fromPaise, toPaise } from '../lib/sanitize';
 import { writeAuditLog } from '../lib/audit';
+import { invalidateDashboardCache } from '../lib/cache';
 import { requireAuth } from '../middleware/auth';
 import { parseUuidParam, validateBody } from '../middleware/validate';
 import { updateBookingSchema } from '../validators/schemas';
@@ -342,6 +343,8 @@ bookingsRouter.patch(
       oldValues: existing,
       newValues: updates,
     });
+
+    await invalidateDashboardCache();
 
     res.json({ booking: updated });
   })

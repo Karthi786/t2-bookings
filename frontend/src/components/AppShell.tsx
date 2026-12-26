@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import {
   LayoutDashboard,
+  MessageSquareText,
   Package,
   Users,
   BarChart3,
@@ -18,15 +19,20 @@ import {
 import { useAuth } from './AuthProvider';
 import { BrandLogo } from './BrandLogo';
 import { Spinner } from './ui';
+import { apiRequest } from '@/lib/api';
 
 const PRIMARY_NAV = [
   { href: '/dashboard', label: 'Overview', icon: LayoutDashboard },
+  { href: '/enquiries', label: 'Enquiries', icon: MessageSquareText },
   { href: '/packages', label: 'Packages', icon: Package },
   { href: '/customers', label: 'Customers', icon: Users },
   { href: '/analytics', label: 'Analytics', icon: BarChart3 },
 ];
 
 function getModuleLabel(pathname: string): string {
+  if (pathname.startsWith('/enquiries/new')) return 'Enquiries / New enquiry';
+  if (pathname.startsWith('/enquiries/')) return 'Enquiries / Details';
+  if (pathname.startsWith('/enquiries')) return 'Enquiries';
   if (pathname.startsWith('/packages/new')) return 'Packages / New package';
   if (pathname.startsWith('/packages/')) return 'Packages / Details';
   if (pathname.startsWith('/packages')) return 'Packages';
@@ -51,6 +57,22 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [headerSearch, setHeaderSearch] = useState('');
+  const [enquiryAttentionCount, setEnquiryAttentionCount] = useState(0);
+
+  useEffect(() => {
+    if (!user) return;
+    let active = true;
+    apiRequest<{ attentionCount: number }>('/api/enquiries/reminders/summary')
+      .then((res) => {
+        if (active) setEnquiryAttentionCount(Number(res.attentionCount ?? 0));
+      })
+      .catch(() => {
+        // Ignore transient badge fetch errors
+      });
+    return () => {
+      active = false;
+    };
+  }, [user, pathname]);
 
   const handleHeaderSearch = (e: React.FormEvent) => {
     e.preventDefault();
@@ -124,7 +146,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   />
                 ) : null}
                 <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-primary-400' : 'text-[#8e98a8]'}`} />
-                <span>{item.label}</span>
+                <span className="flex-1 truncate">{item.label}</span>
+                {item.href === '/enquiries' && enquiryAttentionCount > 0 ? (
+                  <span
+                    className="inline-flex min-w-[18px] items-center justify-center rounded-full bg-primary-500 px-1.5 py-0.5 text-[11px] font-bold leading-none text-white tabular-nums"
+                    title={`${enquiryAttentionCount} follow-up${enquiryAttentionCount === 1 ? '' : 's'} due or overdue`}
+                  >
+                    {enquiryAttentionCount > 99 ? '99+' : enquiryAttentionCount}
+                  </span>
+                ) : null}
               </Link>
             );
           })}

@@ -11,6 +11,8 @@ import { apiRequest, ApiError } from '@/lib/api';
 import { formatDate, formatINR, parseIsoDate } from '@/lib/format';
 import {
   PRICING_UNIT_LABELS,
+  type EnquiryDuplicateMatches,
+  type EnquiryRecord,
   type PaymentMethod,
   type PricingUnit,
   type TravelPackage,
@@ -49,12 +51,18 @@ function datePillParts(iso: string) {
 function NewCustomerFormInner() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const existingCustomerId = searchParams.get('customerId');
+  const existingCustomerIdParam = searchParams.get('customerId');
+  const enquiryIdParam = searchParams.get('enquiryId');
   const { showToast } = useToast();
 
   const [packages, setPackages] = useState<TravelPackage[]>([]);
   const [loadingOptions, setLoadingOptions] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+
+  const [convertingEnquiry, setConvertingEnquiry] = useState<EnquiryRecord | null>(null);
+  const [linkedCustomerId, setLinkedCustomerId] = useState<string | null>(existingCustomerIdParam);
+  const [matchedCustomers, setMatchedCustomers] = useState<EnquiryDuplicateMatches['customers']>([]);
+  const existingCustomerId = linkedCustomerId;
 
   // Customer details (Customer type removed as requested)
   const [fullName, setFullName] = useState('');
@@ -80,14 +88,67 @@ function NewCustomerFormInner() {
   const [transactionReference, setTransactionReference] = useState('');
 
   useEffect(() => {
-    apiRequest<{ packages: TravelPackage[] }>('/api/packages')
-      .then((pkgRes) => {
-        setPackages(pkgRes.packages.filter((p) => p.status !== 'inactive'));
-      })
-      .catch(() => showToast('error', 'Unable to load packages.'))
-      .finally(() => setLoadingOptions(false));
+    const loadInitial = async () => {
+      try {
+        const pkgRes = await apiRequest<{ packages: TravelPackage[] }>('/api/packages');
+        const activePkgs = pkgRes.packages.filter((p) => p.status !== 'inactive');
+        setPackages(activePkgs);
+
+        if (enquiryIdParam) {
+          try {
+            const enqRes = await apiRequest<{
+              enquiry: EnquiryRecord;
+              duplicates: EnquiryDuplicateMatches;
+            }>(`/api/enquiries/${encodeURIComponent(enquiryIdParam)}`);
+            const enq = enqRes.enquiry;
+            setConvertingEnquiry(enq);
+            setFullName(enq.fullName || '');
+            setContactNumber(enq.mobileNumber || '');
+            setNumberOfPersons(enq.numberOfPersons ? String(enq.numberOfPersons) : '1');
+            setDescription(enq.notes || '');
+            if (enq.interestedPackageId && activePkgs.some((p) => p.id === enq.interestedPackageId)) {
+              setPackageId(enq.interestedPackageId);
+              const matchedPkg = activePkgs.find((p) => p.id === enq.interestedPackageId);
+              if (matchedPkg) {
+                if (
+                  enq.interestedDepartureId &&
+                  matchedPkg.departures.some((d) => d.id === enq.interestedDepartureId && d.isActive)
+                ) {
+                  setDepartureId(enq.interestedDepartureId);
+                } else if (enq.expectedTravelDate) {
+                  const matchingDep =
+                    matchedPkg.departures.find(
+                      (d) =>
+                        d.isActive &&
+                        d.startDate <= enq.expectedTravelDate! &&
+                        d.endDate >= enq.expectedTravelDate!
+                    ) ??
+                    matchedPkg.departures.find(
+                      (d) => d.isActive && d.startDate === enq.expectedTravelDate
+                    );
+                  if (matchingDep) setDepartureId(matchingDep.id);
+                }
+              }
+            }
+            if (enqRes.duplicates?.customers?.length) {
+              setMatchedCustomers(enqRes.duplicates.customers);
+            }
+          } catch (err) {
+            showToast(
+              'error',
+              err instanceof ApiError ? err.message : 'Unable to load enquiry for conversion.'
+            );
+          }
+        }
+      } catch {
+        showToast('error', 'Unable to load packages.');
+      } finally {
+        setLoadingOptions(false);
+      }
+    };
+    void loadInitial();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [enquiryIdParam]);
 
   const selectedPackage = useMemo(
     () => packages.find((p) => p.id === packageId) ?? null,
@@ -223,6 +284,7 @@ function NewCustomerFormInner() {
     try {
       const payload = {
         existingCustomerId: existingCustomerId || null,
+        enquiryId: convertingEnquiry?.id ?? null,
         customer: existingCustomerId
           ? {}
           : {
@@ -235,7 +297,7 @@ function NewCustomerFormInner() {
               description: description.trim(),
               internalNotes: '',
               specialRequirements: '',
-              customerSource: null,
+              customerSource: convertingEnquiry?.enquirySource ?? null,
               paymentQrShared: null,
             },
         booking: {
@@ -255,7 +317,7 @@ function NewCustomerFormInner() {
           bookingNotes: description.trim(),
           internalNotes: '',
           specialRequirements: '',
-          customerSource: null,
+          customerSource: convertingEnquiry?.enquirySource ?? null,
           paymentQrShared: null,
         },
         initialPayment:
@@ -309,7 +371,13 @@ function NewCustomerFormInner() {
         <div className="space-y-4">
           <div className="flex items-center gap-3">
             <Link
-              href={existingCustomerId ? `/customers/${existingCustomerId}` : '/customers'}
+              href={
+                convertingEnquiry
+                  ? `/enquiries/${convertingEnquiry.id}`
+                  : existingCustomerId
+                    ? `/customers/${existingCustomerId}`
+                    : '/customers'
+              }
               className="t2-btn-ghost p-1.5"
               aria-label="Back"
             >
@@ -317,13 +385,56 @@ function NewCustomerFormInner() {
             </Link>
             <div>
               <h1 className="t2-page-title">
-                {existingCustomerId ? 'Add new booking' : 'New customer'}
+                {convertingEnquiry
+                  ? `Convert enquiry ${convertingEnquiry.enquiryCode}`
+                  : existingCustomerId
+                    ? 'Add new booking'
+                    : 'New customer'}
               </h1>
               <p className="text-sm text-neutral-500 mt-0.5">
-                Enter primary contact details, total pax, and select quantities per category.
+                {convertingEnquiry
+                  ? 'Review prefilled details, select category and departure, and save to mark the enquiry as Converted.'
+                  : 'Enter primary contact details, total pax, and select quantities per category.'}
               </p>
             </div>
           </div>
+
+          {convertingEnquiry && matchedCustomers.length > 0 && !existingCustomerIdParam ? (
+            <div className="rounded-lg border border-warning-500/50 bg-warning-50 px-4 py-3 text-sm space-y-2">
+              <div className="flex items-center gap-2 font-medium text-warning-700">
+                <AlertTriangle className="h-4 w-4 shrink-0" />
+                <span>
+                  Existing customer profile(s) match this mobile number. Link to avoid creating a duplicate:
+                </span>
+              </div>
+              <div className="space-y-1.5 pl-6">
+                {matchedCustomers.map((mc) => {
+                  const selected = linkedCustomerId === mc.id;
+                  return (
+                    <div
+                      key={mc.id}
+                      className="flex flex-wrap items-center justify-between gap-2 text-xs"
+                    >
+                      <span>
+                        <strong>{mc.customerCode}</strong> — {mc.fullName || 'Unnamed'} ({mc.primaryMobile})
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setLinkedCustomerId(selected ? null : mc.id)}
+                        className={`rounded-md px-2.5 py-1 font-medium border transition-colors ${
+                          selected
+                            ? 'bg-success-600 border-success-600 text-white'
+                            : 'bg-white border-neutral-300 text-neutral-800 hover:bg-neutral-50'
+                        }`}
+                      >
+                        {selected ? 'Linked (click to undo)' : 'Use existing customer'}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          ) : null}
 
           <div className="grid grid-cols-1 gap-4 xl:grid-cols-12 items-start">
             {/* Main Left Form */}

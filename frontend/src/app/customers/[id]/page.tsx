@@ -7,6 +7,7 @@ import { ArrowLeft, Plus, Edit3, Loader2, Trash2 } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { Modal, Spinner, StatusBadge } from '@/components/ui';
 import { useToast } from '@/components/ToastProvider';
+import { useAuth } from '@/components/AuthProvider';
 import { apiRequest, ApiError } from '@/lib/api';
 import { formatDateRange, formatINR } from '@/lib/format';
 import { CUSTOMER_SOURCE_LABELS, type CustomerSource } from '@/lib/types';
@@ -48,7 +49,9 @@ interface CustomerDetail {
 export default function CustomerDetailPage() {
   const params = useParams<{ id: string }>();
   const router = useRouter();
+  const { user } = useAuth();
   const { showToast } = useToast();
+  const canManageDestructive = user?.role === 'owner' || user?.role === 'manager';
   const [customer, setCustomer] = useState<CustomerDetail | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -146,10 +149,12 @@ export default function CustomerDetailPage() {
                 <Edit3 className="h-4 w-4" />
                 Edit Customer
               </button>
-              <button type="button" onClick={() => setDeleteOpen(true)} className="t2-btn-danger">
-                <Trash2 className="h-4 w-4" />
-                Delete
-              </button>
+              {canManageDestructive ? (
+                <button type="button" onClick={() => setDeleteOpen(true)} className="t2-btn-danger">
+                  <Trash2 className="h-4 w-4" />
+                  Delete
+                </button>
+              ) : null}
               <Link
                 href={`/customers/new?customerId=${customer.id}`}
                 className="t2-btn-primary"

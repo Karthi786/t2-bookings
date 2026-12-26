@@ -5,7 +5,8 @@ import Link from 'next/link';
 import { Plus, Search, LayoutGrid, List } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { useDestinations } from '@/components/DestinationPicker';
-import { EmptyState, Spinner, StatusBadge } from '@/components/ui';
+import { CardGridSkeleton, TableSkeleton } from '@/components/Skeletons';
+import { EmptyState, StatusBadge } from '@/components/ui';
 import { apiRequest } from '@/lib/api';
 import { formatDateRange, formatINR, toQueryString } from '@/lib/format';
 import { type TravelPackage } from '@/lib/types';
@@ -113,10 +114,12 @@ export default function PackagesPage() {
           </div>
         </form>
 
-        {loading ? (
-          <div className="t2-card">
-            <Spinner label="Loading packages..." />
-          </div>
+        {loading && packages.length === 0 ? (
+          view === 'grid' ? (
+            <CardGridSkeleton count={6} />
+          ) : (
+            <TableSkeleton columns={7} rows={6} />
+          )
         ) : packages.length === 0 ? (
           <EmptyState
             title="No packages found"

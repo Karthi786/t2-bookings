@@ -9,7 +9,7 @@ export function escapePostgrestSearch(input: string): string {
     .trim()
     .slice(0, 120)
     .replace(/[\x00-\x1f\x7f]/g, '')
-    .replace(/[\\(),."*':]/g, ' ')
+    .replace(/[\\(),."*':;]/g, ' ')
     .replace(/[%_]/g, '')
     .replace(/\s+/g, ' ')
     .trim();
