@@ -1,33 +1,37 @@
 'use client';
 
-import React, { Suspense, useEffect, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
+import dynamic from 'next/dynamic';
 import { useSearchParams } from 'next/navigation';
-import { FileSpreadsheet, X, ArrowUpDown, Loader2, Search } from 'lucide-react';
+import {
+  AlertCircle,
+  ArrowUpDown,
+  BarChart2,
+  FileSpreadsheet,
+  Loader2,
+  RefreshCw,
+  Search,
+  X,
+} from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
-import { AnalyticsCharts } from '@/components/AnalyticsCharts';
 import { useDestinations } from '@/components/DestinationPicker';
-import { KpiCell, StatusBadge, Spinner, EmptyState } from '@/components/ui';
+import { ChartSkeleton, KpiStripSkeleton, TableSkeleton } from '@/components/Skeletons';
+import { EmptyState, KpiCell, StatusBadge } from '@/components/ui';
 import { useToast } from '@/components/ToastProvider';
 import { apiRequest, downloadAuthorizedFile, ApiError } from '@/lib/api';
 import { formatDate, formatDateRange, formatINR, toQueryString } from '@/lib/format';
 import {
   type AnalyticsRow,
   type AnalyticsSummary,
+  type PackageDeparture,
   type TravelPackage,
 } from '@/lib/types';
 
-const INITIAL_FILTERS = {
-  search: '',
-  packageId: '',
-  destination: '',
-  travelFrom: '',
-  travelTo: '',
-  paymentStatus: '',
-  bookingCode: '',
-  mobile: '',
-  hasOutstanding: '',
-};
+const AnalyticsCharts = dynamic(
+  () => import('@/components/AnalyticsCharts').then((m) => m.AnalyticsCharts),
+  { ssr: false, loading: () => <ChartSkeleton /> }
+);
 
 function AnalyticsPageInner() {
   const { showToast } = useToast();
@@ -35,70 +39,171 @@ function AnalyticsPageInner() {
   const searchParams = useSearchParams();
   const urlSearch = searchParams.get('search') ?? '';
 
-  const [filters, setFilters] = useState({ ...INITIAL_FILTERS, search: urlSearch });
-  const [applied, setApplied] = useState({ ...INITIAL_FILTERS, search: urlSearch });
+  // Exact 4 filters: Search, Destination, Package, Batch
+  const [searchInput, setSearchInput] = useState(urlSearch);
+  const [debouncedSearch, setDebouncedSearch] = useState(urlSearch);
+  const [destination, setDestination] = useState('');
+  const [packageId, setPackageId] = useState('');
+  const [departureId, setDepartureId] = useState('');
+
   const [sortBy, setSortBy] = useState('created_at');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState<25 | 50 | 100>(25);
 
   const [packages, setPackages] = useState<TravelPackage[]>([]);
-  const [allRows, setAllRows] = useState<AnalyticsRow[]>([]);
+  const [batches, setBatches] = useState<PackageDeparture[]>([]);
+  const [loadingBatches, setLoadingBatches] = useState(false);
+
+  const [rows, setRows] = useState<AnalyticsRow[]>([]);
   const [summary, setSummary] = useState<AnalyticsSummary | null>(null);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
+  const [showCharts, setShowCharts] = useState(false);
 
-  const pageSize = 25;
-  const rows = allRows.slice((page - 1) * pageSize, page * pageSize);
+  const abortRef = useRef<AbortController | null>(null);
 
+  // Load package list on demand for filter dropdown
   useEffect(() => {
     apiRequest<{ packages: TravelPackage[] }>('/api/packages')
-      .then((p) => setPackages(p.packages))
+      .then((p) => setPackages(p.packages.filter((pkg) => pkg.status !== 'inactive')))
       .catch(() => {
-        // non-fatal
+        // Non-fatal
       });
   }, []);
 
-  const fetchAnalytics = async (f = applied, sBy = sortBy, sDir = sortDir) => {
+  // Sync URL ?search= parameter
+  useEffect(() => {
+    setSearchInput(urlSearch);
+    setDebouncedSearch(urlSearch);
+    setPage(1);
+  }, [urlSearch]);
+
+  // 350ms debounced search
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedSearch(searchInput.trim());
+      setPage(1);
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [searchInput]);
+
+  // Filter packages by selected destination (all active packages when destination is empty)
+  const filteredPackages = useMemo(() => {
+    if (!destination) return packages;
+    return packages.filter(
+      (p) => p.destination.toLowerCase() === destination.toLowerCase()
+    );
+  }, [packages, destination]);
+
+  // Fetch batches only when a package is selected
+  useEffect(() => {
+    if (!packageId) {
+      setBatches([]);
+      setLoadingBatches(false);
+      return;
+    }
+
+    const pkgFromList = packages.find((p) => p.id === packageId);
+    if (pkgFromList?.departures?.length) {
+      setBatches(pkgFromList.departures.filter((d) => d.isActive));
+      return;
+    }
+
+    let active = true;
+    setLoadingBatches(true);
+    apiRequest<{ package: TravelPackage }>(`/api/packages/${packageId}`)
+      .then((res) => {
+        if (active) {
+          setBatches((res.package.departures ?? []).filter((d) => d.isActive));
+        }
+      })
+      .catch(() => {
+        if (active) setBatches([]);
+      })
+      .finally(() => {
+        if (active) setLoadingBatches(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [packageId, packages]);
+
+  const fetchAnalytics = useCallback(async () => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     setLoading(true);
+    setError(null);
     try {
-      const qs = toQueryString({ ...f, page: 1, pageSize: 200, sortBy: sBy, sortDir: sDir });
+      const qs = toQueryString({
+        search: debouncedSearch,
+        destination,
+        packageId,
+        departureId,
+        page,
+        pageSize,
+        sortBy,
+        sortDir,
+      });
       const data = await apiRequest<{
         items: AnalyticsRow[];
         total: number;
         summary: AnalyticsSummary;
-      }>(`/api/dashboard/analytics${qs}`);
-      setAllRows(data.items);
+      }>(`/api/dashboard/analytics${qs}`, { signal: controller.signal });
+
+      if (controller.signal.aborted) return;
+      setRows(data.items);
       setTotal(data.total);
       setSummary(data.summary);
     } catch (err) {
-      showToast('error', err instanceof ApiError ? err.message : 'Unable to load analytics.');
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      const msg = err instanceof ApiError ? err.message : 'Unable to load analytics.';
+      setError(msg);
+      showToast('error', msg);
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) {
+        setLoading(false);
+      }
     }
+  }, [debouncedSearch, destination, packageId, departureId, page, pageSize, sortBy, sortDir, showToast]);
+
+  useEffect(() => {
+    void fetchAnalytics();
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, [fetchAnalytics]);
+
+  const handleDestinationChange = (nextDest: string) => {
+    setDestination(nextDest);
+    if (packageId) {
+      const pkg = packages.find((p) => p.id === packageId);
+      if (nextDest && pkg && pkg.destination.toLowerCase() !== nextDest.toLowerCase()) {
+        setPackageId('');
+        setDepartureId('');
+      }
+    }
+    setPage(1);
   };
 
-  useEffect(() => {
-    setFilters((prev) => ({ ...prev, search: urlSearch }));
-    setApplied((prev) => ({ ...prev, search: urlSearch }));
+  const handlePackageChange = (nextPkgId: string) => {
+    setPackageId(nextPkgId);
+    setDepartureId('');
     setPage(1);
-  }, [urlSearch]);
-
-  useEffect(() => {
-    void fetchAnalytics(applied, sortBy, sortDir);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [applied, sortBy, sortDir]);
-
-  const applyFilters = (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    setPage(1);
-    setApplied({ ...filters });
   };
 
   const clearFilters = () => {
-    setFilters(INITIAL_FILTERS);
+    setSearchInput('');
+    setDebouncedSearch('');
+    setDestination('');
+    setPackageId('');
+    setDepartureId('');
     setPage(1);
-    setApplied(INITIAL_FILTERS);
   };
 
   const toggleSort = (col: string) => {
@@ -108,12 +213,21 @@ function AnalyticsPageInner() {
       setSortBy(col);
       setSortDir('asc');
     }
+    setPage(1);
   };
 
   const handleDownloadExcel = async () => {
     setExporting(true);
     try {
-      const qs = toQueryString({ ...applied, reportType: 'bookings', sortBy, sortDir });
+      const qs = toQueryString({
+        search: debouncedSearch,
+        destination,
+        packageId,
+        departureId,
+        reportType: 'bookings',
+        sortBy,
+        sortDir,
+      });
       await downloadAuthorizedFile(`/api/exports/xlsx${qs}`, 't2-bookings.xlsx');
       showToast('success', 'Excel downloaded.');
     } catch (err) {
@@ -123,36 +237,49 @@ function AnalyticsPageInner() {
     }
   };
 
-  const totalPages = Math.max(1, Math.ceil(total / 25));
+  const hasActiveFilters = Boolean(debouncedSearch || destination || packageId || departureId);
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
 
   return (
     <AppShell>
       <div className="space-y-4">
-        {/* Header with Single Clean Excel Download */}
+        {/* Header */}
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <h1 className="t2-page-title">Analytics</h1>
-            <p className="text-sm text-neutral-500 mt-0.5">
-              {total} matching booking records
+            <p className="text-sm text-neutral-500 mt-0.5 tabular-nums">
+              {total} matching booking record{total === 1 ? '' : 's'}
             </p>
           </div>
-          <button
-            type="button"
-            disabled={exporting}
-            onClick={() => void handleDownloadExcel()}
-            className="t2-btn-primary text-sm self-start sm:self-auto"
-          >
-            {exporting ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <FileSpreadsheet className="h-3.5 w-3.5" />
-            )}
-            Download Excel
-          </button>
+          <div className="flex items-center gap-2 self-start sm:self-auto">
+            <button
+              type="button"
+              onClick={() => setShowCharts((v) => !v)}
+              className="t2-btn-secondary text-sm"
+            >
+              <BarChart2 className="h-3.5 w-3.5" />
+              {showCharts ? 'Hide charts' : 'Show charts'}
+            </button>
+            <button
+              type="button"
+              disabled={exporting}
+              onClick={() => void handleDownloadExcel()}
+              className="t2-btn-primary text-sm"
+            >
+              {exporting ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <FileSpreadsheet className="h-3.5 w-3.5" />
+              )}
+              Download Excel
+            </button>
+          </div>
         </div>
 
-        {/* Clean Divided KPI Strip */}
-        {summary ? (
+        {/* Summary KPI Strip (skeleton only on initial load) */}
+        {!summary && loading ? (
+          <KpiStripSkeleton cells={6} rows={1} />
+        ) : summary ? (
           <section className="t2-card overflow-hidden">
             <div className="grid grid-cols-2 lg:grid-cols-6 divide-y lg:divide-y-0 divide-neutral-200 [&>*]:border-r [&>*]:border-neutral-200 lg:[&>*:last-child]:border-r-0">
               <KpiCell label="Customers" value={summary.totalCustomers} />
@@ -173,47 +300,31 @@ function AnalyticsPageInner() {
           </section>
         ) : null}
 
-        {/* Compact Horizontal Scroll Filter Bar */}
-        <form onSubmit={applyFilters} className="t2-card px-3 py-2.5 overflow-x-auto">
-          <div className="flex items-end gap-2.5 min-w-max">
-            <div className="w-[190px]">
-              <label className="text-[11px] font-medium text-neutral-500 block mb-0.5">Search</label>
+        {/* Exact 4 Filters: 1. Search | 2. Destination | 3. Package | 4. Batch */}
+        <section className="t2-card px-3.5 py-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2.5 items-end">
+            <div className="lg:col-span-4">
+              <label className="t2-label">Search</label>
               <div className="relative">
                 <Search className="h-3.5 w-3.5 text-neutral-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="search"
-                  value={filters.search}
-                  onChange={(e) => setFilters({ ...filters, search: e.target.value })}
-                  placeholder="ID, name, mobile..."
-                  className="t2-input py-1 pl-8 text-sm"
+                  value={searchInput}
+                  onChange={(e) => setSearchInput(e.target.value)}
+                  placeholder="Booking ID, customer name, mobile..."
+                  className="t2-input py-1.5 pl-8 text-sm"
                 />
               </div>
             </div>
 
-            <div className="w-[165px]">
-              <label className="text-[11px] font-medium text-neutral-500 block mb-0.5">Package</label>
+            <div className="lg:col-span-2">
+              <label className="t2-label">Destination</label>
               <select
-                value={filters.packageId}
-                onChange={(e) => setFilters({ ...filters, packageId: e.target.value })}
-                className="t2-input py-1 text-sm"
+                value={destination}
+                onChange={(e) => handleDestinationChange(e.target.value)}
+                className="t2-input py-1.5 text-sm"
               >
-                <option value="">All packages</option>
-                {packages.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="w-[140px]">
-              <label className="text-[11px] font-medium text-neutral-500 block mb-0.5">Destination</label>
-              <select
-                value={filters.destination}
-                onChange={(e) => setFilters({ ...filters, destination: e.target.value })}
-                className="t2-input py-1 text-sm"
-              >
-                <option value="">All</option>
+                <option value="">All destinations</option>
                 {destinations.map((d) => (
                   <option key={d} value={d}>
                     {d}
@@ -222,114 +333,109 @@ function AnalyticsPageInner() {
               </select>
             </div>
 
-            <div className="w-[138px]">
-              <label className="text-[11px] font-medium text-neutral-500 block mb-0.5">From date</label>
-              <input
-                type="date"
-                value={filters.travelFrom}
-                onChange={(e) => setFilters({ ...filters, travelFrom: e.target.value })}
-                className="t2-input py-1 text-sm"
-              />
-            </div>
-
-            <div className="w-[138px]">
-              <label className="text-[11px] font-medium text-neutral-500 block mb-0.5">To date</label>
-              <input
-                type="date"
-                value={filters.travelTo}
-                onChange={(e) => setFilters({ ...filters, travelTo: e.target.value })}
-                className="t2-input py-1 text-sm"
-              />
-            </div>
-
-            <div className="w-[135px]">
-              <label className="text-[11px] font-medium text-neutral-500 block mb-0.5">Payment status</label>
+            <div className="lg:col-span-3">
+              <label className="t2-label">Package</label>
               <select
-                value={filters.paymentStatus}
-                onChange={(e) => setFilters({ ...filters, paymentStatus: e.target.value })}
-                className="t2-input py-1 text-sm"
+                value={packageId}
+                onChange={(e) => handlePackageChange(e.target.value)}
+                className="t2-input py-1.5 text-sm"
               >
-                <option value="">All</option>
-                <option value="pending">Pending</option>
-                <option value="partially_paid">Partially paid</option>
-                <option value="fully_paid">Fully paid</option>
+                <option value="">All packages</option>
+                {filteredPackages.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
               </select>
             </div>
 
-            <div className="w-[130px]">
-              <label className="text-[11px] font-medium text-neutral-500 block mb-0.5">Booking ID</label>
-              <input
-                type="text"
-                value={filters.bookingCode}
-                onChange={(e) => setFilters({ ...filters, bookingCode: e.target.value })}
-                placeholder="19122026001"
-                className="t2-input py-1 text-sm"
-              />
-            </div>
+            <div className="lg:col-span-3 flex items-end gap-2">
+              <div className="flex-1 min-w-0">
+                <label className="t2-label">Batch</label>
+                <select
+                  disabled={!packageId || loadingBatches || batches.length === 0}
+                  value={departureId}
+                  onChange={(e) => {
+                    setDepartureId(e.target.value);
+                    setPage(1);
+                  }}
+                  className="t2-input py-1.5 text-sm"
+                >
+                  <option value="">
+                    {!packageId
+                      ? 'Select package first'
+                      : loadingBatches
+                        ? 'Loading batches...'
+                        : batches.length === 0
+                          ? 'No batches'
+                          : 'All batches'}
+                  </option>
+                  {batches.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {formatDateRange(b.startDate, b.endDate)}
+                    </option>
+                  ))}
+                </select>
+              </div>
 
-            <div className="w-[130px]">
-              <label className="text-[11px] font-medium text-neutral-500 block mb-0.5">Mobile number</label>
-              <input
-                type="text"
-                value={filters.mobile}
-                onChange={(e) => setFilters({ ...filters, mobile: e.target.value })}
-                placeholder="Phone"
-                className="t2-input py-1 text-sm"
-              />
-            </div>
-
-            <div className="w-[120px]">
-              <label className="text-[11px] font-medium text-neutral-500 block mb-0.5">Balance</label>
-              <select
-                value={filters.hasOutstanding}
-                onChange={(e) => setFilters({ ...filters, hasOutstanding: e.target.value })}
-                className="t2-input py-1 text-sm"
-              >
-                <option value="">Any</option>
-                <option value="true">Has balance</option>
-                <option value="false">Zero balance</option>
-              </select>
-            </div>
-
-            <div className="flex items-center gap-1.5 pb-[1px]">
-              <button type="submit" className="t2-btn-primary py-1.5 px-3 text-xs">
-                Apply
-              </button>
-              <button
-                type="button"
-                onClick={clearFilters}
-                className="t2-btn-secondary py-1.5 px-2.5 text-xs"
-                title="Clear filters"
-              >
-                <X className="h-3.5 w-3.5" />
-                Clear
-              </button>
+              {hasActiveFilters ? (
+                <button
+                  type="button"
+                  onClick={clearFilters}
+                  className="t2-btn-secondary py-1.5 px-2.5 text-xs shrink-0"
+                  title="Clear filters"
+                >
+                  <X className="h-3.5 w-3.5" />
+                  Clear
+                </button>
+              ) : null}
             </div>
           </div>
-        </form>
+        </section>
 
-        {/* Clean Data Table (no GST column bloat) */}
-        {loading ? (
-          <div className="t2-card">
-            <Spinner label="Loading bookings..." />
+        {/* Inline Error + Retry */}
+        {error ? (
+          <div className="t2-card p-4 border-error-500/40 bg-error-50 flex items-center justify-between gap-3 text-error-700 text-sm">
+            <div className="flex items-center gap-2">
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              <span>{error}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => void fetchAnalytics()}
+              className="t2-btn-secondary py-1 px-2.5 text-xs shrink-0"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              Retry
+            </button>
           </div>
+        ) : null}
+
+        {/* Lazy-loaded Charts (loaded only when requested) */}
+        {showCharts && rows.length > 0 ? (
+          <AnalyticsCharts
+            rows={rows}
+            groupBy={destination ? 'package' : 'destination'}
+          />
+        ) : null}
+
+        {/* Table with quiet skeleton on initial load */}
+        {loading && rows.length === 0 ? (
+          <TableSkeleton columns={11} rows={8} />
         ) : rows.length === 0 ? (
           <EmptyState
             title="No matching bookings"
             description="Adjust or clear the filters to see more records."
             action={
-              <button type="button" onClick={clearFilters} className="t2-btn-secondary text-sm">
-                Clear filters
-              </button>
+              hasActiveFilters ? (
+                <button type="button" onClick={clearFilters} className="t2-btn-secondary text-sm">
+                  Clear filters
+                </button>
+              ) : undefined
             }
           />
         ) : (
-          <>
-            <AnalyticsCharts
-              rows={allRows}
-              groupBy={applied.destination ? 'package' : 'destination'}
-            />
-            <section className="t2-card overflow-hidden">
+          <section className={`t2-card overflow-hidden transition-opacity ${loading ? 'opacity-70' : ''}`}>
             <div className="overflow-x-auto">
               <table className="min-w-full border-collapse">
                 <thead>
@@ -450,11 +556,27 @@ function AnalyticsPageInner() {
               </table>
             </div>
 
-            <div className="flex items-center justify-between border-t border-neutral-200 bg-[#f8f9fb] px-4 py-2.5 text-sm">
-              <span className="text-neutral-500">
-                Showing {rows.length} of {total} records (page {page} of {totalPages})
-              </span>
-              <div className="flex gap-2">
+            {/* Server-side Pagination with 25 / 50 / 100 selector */}
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between border-t border-neutral-200 bg-[#f8f9fb] px-4 py-2.5 text-sm">
+              <div className="flex items-center gap-3 text-neutral-500 tabular-nums">
+                <span>
+                  Showing {(page - 1) * pageSize + 1}–{Math.min(page * pageSize, total)} of {total}
+                </span>
+                <select
+                  aria-label="Rows per page"
+                  value={pageSize}
+                  onChange={(e) => {
+                    setPageSize(Number(e.target.value) as 25 | 50 | 100);
+                    setPage(1);
+                  }}
+                  className="rounded border border-neutral-300 bg-white px-2 py-0.5 text-xs text-neutral-700"
+                >
+                  <option value={25}>25 / page</option>
+                  <option value={50}>50 / page</option>
+                  <option value={100}>100 / page</option>
+                </select>
+              </div>
+              <div className="flex items-center gap-2">
                 <button
                   type="button"
                   disabled={page <= 1}
@@ -463,6 +585,9 @@ function AnalyticsPageInner() {
                 >
                   Previous
                 </button>
+                <span className="text-xs text-neutral-500 tabular-nums">
+                  Page {page} / {totalPages}
+                </span>
                 <button
                   type="button"
                   disabled={page >= totalPages}
@@ -474,7 +599,6 @@ function AnalyticsPageInner() {
               </div>
             </div>
           </section>
-          </>
         )}
       </div>
     </AppShell>

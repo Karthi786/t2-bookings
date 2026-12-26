@@ -6,21 +6,48 @@ import { apiRequest } from '@/lib/api';
 import { DESTINATIONS } from '@/lib/types';
 
 const FALLBACK_DESTINATIONS = DESTINATIONS.filter((d) => d !== 'Other');
+const DEST_CACHE_TTL_MS = 5 * 60 * 1000;
+
+let cachedDestinations: { list: string[]; fetchedAt: number } | null = null;
+let inflightDestinations: Promise<string[]> | null = null;
+
+export function invalidateDestinationsCache(): void {
+  cachedDestinations = null;
+}
 
 export function useDestinations() {
-  const [destinations, setDestinations] = useState<string[]>(FALLBACK_DESTINATIONS);
+  const [destinations, setDestinations] = useState<string[]>(
+    () => cachedDestinations?.list ?? FALLBACK_DESTINATIONS
+  );
 
   useEffect(() => {
     let mounted = true;
-    apiRequest<{ destinations: string[] }>('/api/packages/destinations')
-      .then((res) => {
-        if (mounted && Array.isArray(res.destinations) && res.destinations.length > 0) {
-          setDestinations(res.destinations);
-        }
-      })
-      .catch(() => {
-        // Keep fallback list on network error
-      });
+    const now = Date.now();
+    if (cachedDestinations && now - cachedDestinations.fetchedAt < DEST_CACHE_TTL_MS) {
+      setDestinations(cachedDestinations.list);
+      return;
+    }
+
+    if (!inflightDestinations) {
+      inflightDestinations = apiRequest<{ destinations: string[] }>('/api/packages/destinations')
+        .then((res) => {
+          const list =
+            Array.isArray(res.destinations) && res.destinations.length > 0
+              ? res.destinations
+              : FALLBACK_DESTINATIONS;
+          cachedDestinations = { list, fetchedAt: Date.now() };
+          return list;
+        })
+        .catch(() => FALLBACK_DESTINATIONS)
+        .finally(() => {
+          inflightDestinations = null;
+        });
+    }
+
+    void inflightDestinations.then((list) => {
+      if (mounted) setDestinations(list);
+    });
+
     return () => {
       mounted = false;
     };
@@ -29,9 +56,12 @@ export function useDestinations() {
   const addLocalDestination = (name: string) => {
     const trimmed = name.trim();
     if (!trimmed) return;
+    invalidateDestinationsCache();
     setDestinations((prev) => {
       if (prev.some((d) => d.toLowerCase() === trimmed.toLowerCase())) return prev;
-      return [...prev, trimmed].sort((a, b) => a.localeCompare(b, 'en', { sensitivity: 'base' }));
+      const next = [...prev, trimmed].sort((a, b) => a.localeCompare(b, 'en', { sensitivity: 'base' }));
+      cachedDestinations = { list: next, fetchedAt: Date.now() };
+      return next;
     });
   };
 

@@ -319,14 +319,16 @@ export default function PackageDetailPage() {
                   Deactivate
                 </button>
               ) : null}
-              <button
-                type="button"
-                onClick={() => setPkgDeleteOpen(true)}
-                className="t2-btn-danger"
-              >
-                <Trash2 className="h-4 w-4" />
-                Delete
-              </button>
+              {canManageDestructive ? (
+                <button
+                  type="button"
+                  onClick={() => setPkgDeleteOpen(true)}
+                  className="t2-btn-danger"
+                >
+                  <Trash2 className="h-4 w-4" />
+                  Delete
+                </button>
+              ) : null}
             </div>
           </div>
 
@@ -371,13 +373,17 @@ export default function PackageDetailPage() {
                           <StatusBadge status={c.isActive ? 'active' : 'inactive'} />
                         </td>
                         <td className="t2-table-td text-right">
-                          <button
-                            type="button"
-                            onClick={() => setCatDeleteTarget(c)}
-                            className="text-error-600 hover:underline text-sm inline-flex items-center gap-1"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" /> Remove
-                          </button>
+                          {canManageDestructive ? (
+                            <button
+                              type="button"
+                              onClick={() => setCatDeleteTarget(c)}
+                              className="text-error-600 hover:underline text-sm inline-flex items-center gap-1"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" /> Remove
+                            </button>
+                          ) : (
+                            <span className="text-xs text-neutral-400">—</span>
+                          )}
                         </td>
                       </tr>
                     ))}
@@ -443,13 +449,17 @@ export default function PackageDetailPage() {
                           </select>
                         </td>
                         <td className="t2-table-td text-right">
-                          <button
-                            type="button"
-                            onClick={() => setDepDeleteTarget(d)}
-                            className="text-error-600 hover:underline text-sm inline-flex items-center gap-1"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" /> Remove
-                          </button>
+                          {canManageDestructive ? (
+                            <button
+                              type="button"
+                              onClick={() => setDepDeleteTarget(d)}
+                              className="text-error-600 hover:underline text-sm inline-flex items-center gap-1"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" /> Remove
+                            </button>
+                          ) : (
+                            <span className="text-xs text-neutral-400">—</span>
+                          )}
                         </td>
                       </tr>
                     ))}

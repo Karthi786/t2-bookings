@@ -5,7 +5,7 @@ import { normalizeEmail } from '../lib/sanitize';
 import { writeAuditLog } from '../lib/audit';
 import { requireAuth } from '../middleware/auth';
 import { validateBody } from '../middleware/validate';
-import { loginSchema, registerSchema } from '../validators/schemas';
+import { loginSchema, refreshSchema, registerSchema } from '../validators/schemas';
 
 export const authRouter = Router();
 
@@ -194,6 +194,58 @@ authRouter.post(
       },
       session: {
         accessToken: data.session.access_token,
+        refreshToken: data.session.refresh_token,
+        expiresAt: data.session.expires_at,
+      },
+    });
+  })
+);
+
+/**
+ * Refreshes an active Supabase session using a stored refresh token while
+ * re-checking that the employee profile is still active in PostgreSQL.
+ */
+authRouter.post(
+  '/refresh',
+  validateBody(refreshSchema),
+  asyncHandler(async (req, res) => {
+    const { refreshToken } = req.body as { refreshToken: string };
+
+    const authClient = createSupabaseAuthClient();
+    const { data, error } = await authClient.auth.refreshSession({
+      refresh_token: refreshToken,
+    });
+
+    if (error || !data?.session || !data?.user) {
+      throw new AppError(401, 'INVALID_SESSION', 'Your session has expired. Please log in again.');
+    }
+
+    const supabase = getSupabaseAdmin();
+    const { data: profile, error: profileErr } = await supabase
+      .from('profiles')
+      .select('id, email, full_name, role, is_active')
+      .eq('id', data.user.id)
+      .single();
+
+    if (profileErr || !profile || !profile.is_active) {
+      throw new AppError(
+        403,
+        'ACCOUNT_PENDING_OR_BLOCKED',
+        'Your account is waiting for admin approval or has been blocked.'
+      );
+    }
+
+    res.json({
+      user: {
+        id: profile.id,
+        email: profile.email,
+        fullName: profile.full_name,
+        role: profile.role,
+        isActive: profile.is_active,
+      },
+      session: {
+        accessToken: data.session.access_token,
+        refreshToken: data.session.refresh_token,
         expiresAt: data.session.expires_at,
       },
     });

@@ -1,0 +1,53 @@
+# Render Blueprint reference for T2 Adventures API + Valkey Key Value
+# Set Auto-Deploy to "After CI Checks Pass" in Render Dashboard for production safety.
+# Fill secret environment variables in Render Dashboard; NEVER commit real values.
+
+services:
+  - type: web
+    name: t2-adventures-api
+    runtime: docker
+    branch: main
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /health/live
+    autoDeploy: false
+    envVars:
+      - key: PORT
+        value: '4000'
+      - key: NODE_ENV
+        value: production
+      - key: TRUST_PROXY
+        value: '1'
+      - key: ALLOWED_ORIGINS
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_ANON_KEY
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: t2-adventures-cache
+          property: connectionString
+      - key: CACHE_TTL_DESTINATIONS
+        value: '300'
+      - key: CACHE_TTL_PACKAGES
+        value: '120'
+      - key: CACHE_TTL_DASHBOARD
+        value: '60'
+      - key: SENTRY_DSN
+        sync: false
+      - key: SENTRY_ENVIRONMENT
+        value: production
+      - key: SENTRY_RELEASE
+        sync: false
+      - key: SENTRY_TRACES_SAMPLE_RATE
+        value: '0.1'
+
+  - type: keyvalue
+    name: t2-adventures-cache
+    plan: free
+    ipAllowList: []

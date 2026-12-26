@@ -1,22 +1,76 @@
 import { API_URL } from './env';
 
 const TOKEN_STORAGE_KEY = 't2_oms_access_token';
+const REFRESH_TOKEN_STORAGE_KEY = 't2_oms_refresh_token';
+const SESSION_EXPIRES_AT_KEY = 't2_oms_session_expires_at';
 const USER_STORAGE_KEY = 't2_oms_user';
 
-export function getStoredToken(): string | null {
+export const SESSION_MAX_AGE_MS = 15 * 24 * 60 * 60 * 1000; // 15 days
+
+function readStorage(key: string): string | null {
   if (typeof window === 'undefined') return null;
   try {
-    return window.sessionStorage.getItem(TOKEN_STORAGE_KEY);
+    return window.localStorage.getItem(key);
   } catch {
     return null;
   }
 }
 
-export function setStoredSession(token: string, userJson: string): void {
+function getSessionDeadlineMs(): number | null {
+  const raw = readStorage(SESSION_EXPIRES_AT_KEY);
+  if (!raw) return null;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+}
+
+function isSessionHardExpired(): boolean {
+  const deadline = getSessionDeadlineMs();
+  if (deadline === null) {
+    if (readStorage(TOKEN_STORAGE_KEY) || readStorage(REFRESH_TOKEN_STORAGE_KEY)) {
+      clearStoredSession();
+      return true;
+    }
+    return false;
+  }
+  if (Date.now() >= deadline) {
+    clearStoredSession();
+    return true;
+  }
+  return false;
+}
+
+export function getStoredToken(): string | null {
+  if (typeof window === 'undefined') return null;
+  if (isSessionHardExpired()) return null;
+  return readStorage(TOKEN_STORAGE_KEY);
+}
+
+export function getStoredRefreshToken(): string | null {
+  if (typeof window === 'undefined') return null;
+  if (isSessionHardExpired()) return null;
+  return readStorage(REFRESH_TOKEN_STORAGE_KEY);
+}
+
+export function setStoredSession(
+  token: string,
+  userJson: string,
+  refreshToken?: string,
+  sessionDeadlineMs?: number
+): void {
   if (typeof window === 'undefined') return;
   try {
-    window.sessionStorage.setItem(TOKEN_STORAGE_KEY, token);
-    window.sessionStorage.setItem(USER_STORAGE_KEY, userJson);
+    window.localStorage.setItem(TOKEN_STORAGE_KEY, token);
+    window.localStorage.setItem(USER_STORAGE_KEY, userJson);
+    if (refreshToken) {
+      window.localStorage.setItem(REFRESH_TOKEN_STORAGE_KEY, refreshToken);
+    }
+    const existingDeadline = getSessionDeadlineMs();
+    const nextDeadline =
+      sessionDeadlineMs ??
+      (existingDeadline && existingDeadline > Date.now()
+        ? existingDeadline
+        : Date.now() + SESSION_MAX_AGE_MS);
+    window.localStorage.setItem(SESSION_EXPIRES_AT_KEY, String(nextDeadline));
   } catch {
     // Ignore storage quota errors
   }
@@ -25,6 +79,10 @@ export function setStoredSession(token: string, userJson: string): void {
 export function clearStoredSession(): void {
   if (typeof window === 'undefined') return;
   try {
+    window.localStorage.removeItem(TOKEN_STORAGE_KEY);
+    window.localStorage.removeItem(REFRESH_TOKEN_STORAGE_KEY);
+    window.localStorage.removeItem(SESSION_EXPIRES_AT_KEY);
+    window.localStorage.removeItem(USER_STORAGE_KEY);
     window.sessionStorage.removeItem(TOKEN_STORAGE_KEY);
     window.sessionStorage.removeItem(USER_STORAGE_KEY);
   } catch {
@@ -50,6 +108,67 @@ export function setUnauthorizedHandler(fn: (() => void) | null): void {
   onUnauthorizedCallback = fn;
 }
 
+let refreshInFlight: Promise<string | null> | null = null;
+
+export async function tryRefreshAccessToken(): Promise<string | null> {
+  if (typeof window === 'undefined') return null;
+  if (refreshInFlight) return refreshInFlight;
+
+  const refreshToken = getStoredRefreshToken();
+  if (!refreshToken) {
+    clearStoredSession();
+    return null;
+  }
+
+  refreshInFlight = (async () => {
+    try {
+      const existingDeadline = getSessionDeadlineMs();
+      if (existingDeadline !== null && Date.now() >= existingDeadline) {
+        clearStoredSession();
+        return null;
+      }
+
+      const res = await fetch(`${API_URL}/api/auth/refresh`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        cache: 'no-store',
+        body: JSON.stringify({ refreshToken }),
+      });
+
+      if (!res.ok) {
+        if (res.status === 401 || res.status === 403) {
+          clearStoredSession();
+        }
+        return null;
+      }
+
+      const payload = (await res.json()) as {
+        user?: unknown;
+        session?: { accessToken?: string; refreshToken?: string };
+      };
+      const nextAccess = payload.session?.accessToken;
+      if (!nextAccess) {
+        clearStoredSession();
+        return null;
+      }
+
+      setStoredSession(
+        nextAccess,
+        JSON.stringify(payload.user ?? null),
+        payload.session?.refreshToken ?? refreshToken,
+        existingDeadline ?? Date.now() + SESSION_MAX_AGE_MS
+      );
+      return nextAccess;
+    } catch {
+      return null;
+    } finally {
+      refreshInFlight = null;
+    }
+  })();
+
+  return refreshInFlight;
+}
+
 export async function apiRequest<T>(
   path: string,
   options: RequestInit & { auth?: boolean } = {}
@@ -66,11 +185,24 @@ export async function apiRequest<T>(
     }
   }
 
-  const res = await fetch(`${API_URL}${path}`, {
+  let res = await fetch(`${API_URL}${path}`, {
     ...rest,
     headers: reqHeaders,
     cache: 'no-store',
   });
+
+  if (res.status === 401 && auth) {
+    const refreshedToken = await tryRefreshAccessToken();
+    if (refreshedToken) {
+      const retryHeaders = new Headers(reqHeaders);
+      retryHeaders.set('Authorization', `Bearer ${refreshedToken}`);
+      res = await fetch(`${API_URL}${path}`, {
+        ...rest,
+        headers: retryHeaders,
+        cache: 'no-store',
+      });
+    }
+  }
 
   if (res.status === 401 && auth && onUnauthorizedCallback) {
     clearStoredSession();
@@ -104,10 +236,22 @@ export async function downloadAuthorizedFile(path: string, fallbackName: string)
   const headers = new Headers();
   if (token) headers.set('Authorization', `Bearer ${token}`);
 
-  const res = await fetch(`${API_URL}${path}`, {
+  let res = await fetch(`${API_URL}${path}`, {
     headers,
     cache: 'no-store',
   });
+
+  if (res.status === 401) {
+    const refreshedToken = await tryRefreshAccessToken();
+    if (refreshedToken) {
+      const retryHeaders = new Headers(headers);
+      retryHeaders.set('Authorization', `Bearer ${refreshedToken}`);
+      res = await fetch(`${API_URL}${path}`, {
+        headers: retryHeaders,
+        cache: 'no-store',
+      });
+    }
+  }
 
   if (res.status === 401 && onUnauthorizedCallback) {
     clearStoredSession();

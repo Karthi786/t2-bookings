@@ -2,9 +2,10 @@
 
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { AlertCircle } from 'lucide-react';
+import { AlertCircle, RefreshCw } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
-import { KpiCell, StatusBadge, Spinner, EmptyState } from '@/components/ui';
+import { KpiStripSkeleton, TableSkeleton } from '@/components/Skeletons';
+import { KpiCell, StatusBadge, EmptyState } from '@/components/ui';
 import { apiRequest } from '@/lib/api';
 import { formatDateRange, formatINR } from '@/lib/format';
 import type { AnalyticsRow, AnalyticsSummary } from '@/lib/types';
@@ -52,14 +53,25 @@ export default function DashboardPage() {
           </p>
         </div>
 
-        {loading ? (
-          <div className="t2-card">
-            <Spinner label="Loading overview metrics..." />
+        {loading && !summary ? (
+          <div className="space-y-5">
+            <KpiStripSkeleton cells={4} rows={2} />
+            <TableSkeleton columns={7} rows={5} />
           </div>
         ) : error ? (
-          <div className="t2-card p-4 border-error-500/40 bg-error-50 flex items-center gap-2.5 text-error-700 text-base">
-            <AlertCircle className="h-4 w-4 shrink-0" />
-            <p>{error}</p>
+          <div className="t2-card p-4 border-error-500/40 bg-error-50 flex items-center justify-between gap-2.5 text-error-700 text-base">
+            <div className="flex items-center gap-2.5">
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              <p>{error}</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => void loadDashboard()}
+              className="t2-btn-secondary py-1 px-2.5 text-xs shrink-0"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              Retry
+            </button>
           </div>
         ) : summary ? (
           <>

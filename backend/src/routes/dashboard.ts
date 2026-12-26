@@ -1,10 +1,16 @@
 import { Router } from 'express';
+import { getEnv } from '../config/env';
+import { CACHE_KEYS, getOrSetCache } from '../lib/cache';
 import { asyncHandler } from '../lib/errors';
 import { requireAuth } from '../middleware/auth';
 import { validateQuery } from '../middleware/validate';
 import { analyticsFilterSchema } from '../validators/schemas';
-import { queryFilteredAnalytics, type AnalyticsFilters } from '../services/analyticsService';
-import { getSupabaseAdmin } from '../lib/supabase';
+import {
+  getDashboardSummaryStats,
+  getRecentBookings,
+  queryFilteredAnalytics,
+  type AnalyticsFilters,
+} from '../services/analyticsService';
 
 export const dashboardRouter = Router();
 
@@ -13,18 +19,19 @@ dashboardRouter.use(requireAuth);
 dashboardRouter.get(
   '/summary',
   asyncHandler(async (_req, res) => {
-    const supabase = getSupabaseAdmin();
-    const [result, totalCustomersRes] = await Promise.all([
-      queryFilteredAnalytics({ page: 1, pageSize: 8, sortBy: 'created_at', sortDir: 'desc' }),
-      supabase.from('customers').select('id', { count: 'exact', head: true }),
+    const env = getEnv();
+    // Cache ONLY non-PII aggregate counts; recentBookings rows are always read fresh from PostgreSQL
+    const [summaryResult, recentBookings] = await Promise.all([
+      getOrSetCache(
+        CACHE_KEYS.dashboardSummary,
+        env.CACHE_TTL_DASHBOARD,
+        getDashboardSummaryStats
+      ),
+      getRecentBookings(8),
     ]);
-
     res.json({
-      summary: {
-        ...result.summary,
-        totalCustomers: totalCustomersRes.count ?? result.summary.totalCustomers,
-      },
-      recentBookings: result.items,
+      summary: summaryResult.data,
+      recentBookings,
     });
   })
 );

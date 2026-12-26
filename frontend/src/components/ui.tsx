@@ -14,13 +14,16 @@ export function StatusBadge({
   let tone = 'bg-neutral-100 text-neutral-700';
   let dot = 'bg-neutral-400';
 
-  if (['active', 'confirmed', 'completed', 'fully_paid', 'paid', 'available', 'sent'].includes(key)) {
+  if (['active', 'confirmed', 'completed', 'fully_paid', 'paid', 'available', 'sent', 'converted'].includes(key)) {
     tone = 'bg-success-50 text-success-700';
     dot = 'bg-success-600';
-  } else if (['draft', 'enquiry', 'partially_paid', 'upcoming', 'in_progress', 'pending', 'full'].includes(key)) {
+  } else if (['interested'].includes(key)) {
+    tone = 'bg-[#ecfdf3] text-[#027a48]';
+    dot = 'bg-[#12b76a]';
+  } else if (['draft', 'enquiry', 'follow_up', 'partially_paid', 'upcoming', 'in_progress', 'pending', 'full', 'due_today'].includes(key)) {
     tone = 'bg-warning-50 text-warning-700';
     dot = 'bg-warning-600';
-  } else if (['inactive', 'cancelled', 'closed', 'voided', 'overpaid_adjustment'].includes(key)) {
+  } else if (['inactive', 'cancelled', 'closed', 'voided', 'overpaid_adjustment', 'lost', 'overdue'].includes(key)) {
     tone = 'bg-error-50 text-error-700';
     dot = 'bg-error-600';
   } else if (['owner'].includes(key)) {
@@ -40,6 +43,8 @@ export function StatusBadge({
     fully_paid: 'Fully paid',
     in_progress: 'In progress',
     overpaid_adjustment: 'Adjustment',
+    follow_up: 'Follow-up',
+    due_today: 'Due today',
   };
   const label = key
     ? labelMap[key] ?? key.charAt(0).toUpperCase() + key.slice(1).replace(/_/g, ' ')

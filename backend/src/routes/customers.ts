@@ -3,11 +3,13 @@ import { getSupabaseAdmin } from '../lib/supabase';
 import { AppError, asyncHandler } from '../lib/errors';
 import { escapePostgrestSearch, fromPaise, toPaise } from '../lib/sanitize';
 import { writeAuditLog } from '../lib/audit';
-import { requireAuth } from '../middleware/auth';
+import { invalidateDashboardCache } from '../lib/cache';
+import { requireAuth, requireRole } from '../middleware/auth';
 import { parseUuidParam, validateBody } from '../middleware/validate';
 import { createCustomerWithBookingSchema, updateCustomerSchema } from '../validators/schemas';
 import { computePaymentSummary } from '../services/paymentService';
 import { generateNextDailyBookingCode } from '../lib/bookingHelpers';
+import { canAccessEnquiry } from '../lib/enquiryHelpers';
 
 export const customersRouter = Router();
 
@@ -235,9 +237,10 @@ customersRouter.post(
   validateBody(createCustomerWithBookingSchema),
   asyncHandler(async (req, res) => {
     const supabase = getSupabaseAdmin();
-    const { customer, existingCustomerId, booking, initialPayment } = req.body as {
+    const { customer, existingCustomerId, enquiryId, booking, initialPayment } = req.body as {
       customer: Record<string, unknown>;
       existingCustomerId?: string | null;
+      enquiryId?: string | null;
       booking: {
         packageId?: string | null;
         categoryId?: string | null;
@@ -268,6 +271,31 @@ customersRouter.post(
     };
 
     const warnings: string[] = [];
+
+    // 0. If converting from an enquiry, verify existence, RBAC ownership, and not already converted
+    let enquiryRecord: { id: string; enquiry_code: string; status: string; assigned_employee_id: string } | null = null;
+    if (enquiryId) {
+      const { data: enq, error: enqErr } = await supabase
+        .from('enquiries')
+        .select('id, enquiry_code, status, assigned_employee_id')
+        .eq('id', enquiryId)
+        .single();
+
+      if (enqErr || !enq) {
+        throw new AppError(404, 'ENQUIRY_NOT_FOUND', 'Linked enquiry was not found.');
+      }
+      if (!canAccessEnquiry(req.authUser!, enq as { assigned_employee_id: string | null })) {
+        throw new AppError(403, 'FORBIDDEN', 'You do not have permission to convert this enquiry.');
+      }
+      if (enq.status === 'converted') {
+        throw new AppError(
+          409,
+          'ENQUIRY_ALREADY_CONVERTED',
+          'This enquiry has already been converted to a booking.'
+        );
+      }
+      enquiryRecord = enq as { id: string; enquiry_code: string; status: string; assigned_employee_id: string };
+    }
 
     // 1. Validate & snapshot package, category, departure
     let pkgSnap: Record<string, unknown> = {};
@@ -602,6 +630,60 @@ customersRouter.post(
       paymentRow ? [{ amount: Number(paymentRow.amount), payment_type: 'advance' }] : []
     );
 
+    // 7. If converting an enquiry, link booking/customer and mark Converted (stop follow-ups)
+    let convertedEnquiryId: string | null = null;
+    if (enquiryRecord) {
+      const { data: convUpdated, error: convErr } = await supabase
+        .from('enquiries')
+        .update({
+          status: 'converted',
+          converted_customer_id: customerId,
+          converted_booking_id: createdBooking.id,
+          converted_at: new Date().toISOString(),
+          next_follow_up_date: null,
+          updated_by: req.authUser!.id,
+        })
+        .eq('id', enquiryRecord.id)
+        .neq('status', 'converted')
+        .select('id')
+        .maybeSingle();
+
+      if (convErr) {
+        throw convErr;
+      }
+      if (convUpdated) {
+        convertedEnquiryId = enquiryRecord.id;
+        await Promise.all([
+          supabase.from('enquiry_activities').insert({
+            enquiry_id: enquiryRecord.id,
+            actor_id: req.authUser!.id,
+            activity_type: 'converted',
+            summary: `Converted to booking ${createdBooking.booking_code} (customer ${customerCode}). Follow-up reminders stopped.`,
+            metadata: {
+              bookingId: createdBooking.id,
+              bookingCode: createdBooking.booking_code,
+              customerId,
+              customerCode,
+            },
+          }),
+          writeAuditLog({
+            actor: req.authUser!,
+            action: 'ENQUIRY_CONVERTED',
+            entityType: 'enquiry',
+            entityId: enquiryRecord.id,
+            oldValues: { status: enquiryRecord.status },
+            newValues: {
+              status: 'converted',
+              convertedBookingId: createdBooking.id,
+              convertedCustomerId: customerId,
+            },
+          }),
+        ]);
+      } else {
+        warnings.push('Enquiry was already converted concurrently by another request.');
+      }
+    }
+
     await writeAuditLog({
       actor: req.authUser!,
       action: priceOverridden ? 'BOOKING_CREATED_PRICE_OVERRIDDEN' : 'BOOKING_CREATED',
@@ -611,6 +693,7 @@ customersRouter.post(
         customerId,
         customerCode,
         bookingCode: createdBooking.booking_code,
+        enquiryId: convertedEnquiryId,
         listPrice,
         packageAmount: pkgAmount,
         discountAmount,
@@ -621,6 +704,8 @@ customersRouter.post(
       },
     });
 
+    await invalidateDashboardCache();
+
     res.status(201).json({
       customer: { id: customerId, customerCode },
       booking: {
@@ -629,6 +714,7 @@ customersRouter.post(
         finalAgreedAmount,
         priceOverridden,
       },
+      convertedEnquiryId,
       initialPayment: paymentRow,
       paymentSummary,
       warnings,
@@ -690,12 +776,15 @@ customersRouter.patch(
       newValues: updates,
     });
 
+    await invalidateDashboardCache();
+
     res.json({ customer: updated });
   })
 );
 
 customersRouter.delete(
   '/:id',
+  requireRole('owner', 'manager'),
   asyncHandler(async (req, res) => {
     const customerId = parseUuidParam(req.params.id, 'customerId');
     const supabase = getSupabaseAdmin();
@@ -757,6 +846,8 @@ customersRouter.delete(
       entityId: customerId,
       oldValues: existing,
     });
+
+    await invalidateDashboardCache();
 
     res.json({ message: 'Customer deleted permanently.' });
   })

@@ -1,6 +1,7 @@
 import type { NextFunction, Request, Response } from 'express';
 import { ZodError } from 'zod';
 import { sanitizeLogValue } from './sanitize';
+import { captureExceptionSafely } from './sentry';
 
 export class AppError extends Error {
   public readonly statusCode: number;
@@ -72,6 +73,12 @@ export function errorHandler(
       timestamp: new Date().toISOString(),
     })
   );
+
+  captureExceptionSafely(err, {
+    requestId,
+    method: req.method,
+    path: req.path,
+  });
 
   res.status(500).json({
     error: {

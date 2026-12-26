@@ -1,11 +1,12 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
-import { Search, UserPlus } from 'lucide-react';
+import { AlertCircle, RefreshCw, Search, UserPlus } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
-import { EmptyState, Spinner } from '@/components/ui';
-import { apiRequest } from '@/lib/api';
+import { TableSkeleton } from '@/components/Skeletons';
+import { EmptyState } from '@/components/ui';
+import { apiRequest, ApiError } from '@/lib/api';
 import { formatDate, formatINR, toQueryString } from '@/lib/format';
 import { CUSTOMER_SOURCE_LABELS, type CustomerListItem } from '@/lib/types';
 
@@ -13,32 +14,53 @@ export default function CustomersPage() {
   const [customers, setCustomers] = useState<CustomerListItem[]>([]);
   const [total, setTotal] = useState(0);
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
 
-  const load = async (p = page, q = search) => {
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedSearch(search.trim());
+      setPage(1);
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [search]);
+
+  const load = useCallback(async (p = page, q = debouncedSearch) => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     setLoading(true);
+    setError(null);
     try {
       const qs = toQueryString({ search: q, page: p, pageSize: 25 });
       const data = await apiRequest<{ customers: CustomerListItem[]; total: number }>(
-        `/api/customers${qs}`
+        `/api/customers${qs}`,
+        { signal: controller.signal }
       );
+      if (controller.signal.aborted) return;
       setCustomers(data.customers);
       setTotal(data.total);
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      setError(err instanceof ApiError ? err.message : 'Unable to load customers.');
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
-  };
+  }, [page, debouncedSearch]);
 
   useEffect(() => {
-    void load(page, search);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [page]);
+    void load(page, debouncedSearch);
+    return () => abortRef.current?.abort();
+  }, [load, page, debouncedSearch]);
 
   const handleSearch = (e: React.FormEvent) => {
     e.preventDefault();
+    setDebouncedSearch(search.trim());
     setPage(1);
-    void load(1, search);
   };
 
   const totalPages = Math.max(1, Math.ceil(total / 25));
@@ -75,10 +97,25 @@ export default function CustomersPage() {
           </button>
         </form>
 
-        {loading ? (
-          <div className="t2-card">
-            <Spinner label="Loading customers..." />
+        {error ? (
+          <div className="t2-card p-4 border-error-500/40 bg-error-50 flex items-center justify-between gap-2.5 text-error-700 text-sm">
+            <div className="flex items-center gap-2">
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              <span>{error}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => void load(page, debouncedSearch)}
+              className="t2-btn-secondary py-1 px-2.5 text-xs shrink-0"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              Retry
+            </button>
           </div>
+        ) : null}
+
+        {loading && customers.length === 0 ? (
+          <TableSkeleton columns={9} rows={7} />
         ) : customers.length === 0 ? (
           <EmptyState
             title="No customers found"

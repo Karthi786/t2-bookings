@@ -2,6 +2,8 @@ import { Router } from 'express';
 import { getSupabaseAdmin } from '../lib/supabase';
 import { AppError, asyncHandler } from '../lib/errors';
 import { writeAuditLog } from '../lib/audit';
+import { invalidatePackageCaches } from '../lib/cache';
+import { sanitizeLogValue } from '../lib/sanitize';
 import { requireAuth, requireRole } from '../middleware/auth';
 import { parseUuidParam, validateBody } from '../middleware/validate';
 import {
@@ -278,10 +280,18 @@ adminRouter.post(
         .not('id', 'is', null);
 
       if (error) {
+        console.error(
+          JSON.stringify({
+            level: 'error',
+            event: 'admin_clear_data_failed',
+            table,
+            errorCode: sanitizeLogValue(error.code),
+          })
+        );
         throw new AppError(
           500,
           'CLEAR_DATA_FAILED',
-          `Failed clearing records from ${table}: ${error.message}`
+          'Unable to clear operational records. Check server logs.'
         );
       }
       deletedCounts[table] = count ?? 0;
@@ -296,6 +306,8 @@ adminRouter.post(
         preserved: ['profiles', 'auth.users', 'app_settings', 'audit_logs'],
       },
     });
+
+    await invalidatePackageCaches();
 
     res.json({
       message: 'All entered operational data has been cleared.',
